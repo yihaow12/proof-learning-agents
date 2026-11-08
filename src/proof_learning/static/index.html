@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>证·学 — Proof Learning</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="证学首页"><span class="brand-mark">∴</span><span>证·学<small>PROOF LEARNING</small></span></a>
+    <div class="header-actions"><span id="mode-badge" class="pill">正在连接</span><button id="about-open" class="quiet">设计说明 ↗</button></div>
+  </header>
+  <div id="notice" role="status" aria-live="polite" hidden></div>
+  <div id="network-retry" class="retry-banner" hidden><span>刚才的操作尚未确认保存。</span><button id="retry-button">重试刚才操作</button></div>
+
+  <section id="setup" class="setup" hidden>
+    <div class="setup-intro">
+      <p class="eyebrow">A SMALL LAB FOR BIG IDEAS</p>
+      <h1>理解，<br>从你自己的<br><em>证明</em>开始。</h1>
+      <p class="intro-copy">一个问题，一次尝试。四个角色在背后协作，<br>把独立思考、提示与真正的进步分开记录。</p>
+      <div class="principles"><span>01 单题推进</span><span>02 保留原答</span><span>03 延迟复测</span></div>
+    </div>
+    <div class="setup-card">
+      <p class="eyebrow">YOUR STARTING POINT</p>
+      <h2>先确定可用的知识</h2>
+      <p class="muted">勾选你已经学过的内容。这里记录学习范围，不据此判断掌握程度。</p>
+      <form id="start-form">
+        <div id="scope-options" class="scope-options"></div>
+        <button id="start-button" class="primary full" type="submit">开始一个问题 <span>→</span></button>
+      </form>
+      <p class="small muted">12 道项目自编数论题：4 道练习 + 8 道复测。<br>新记录独立保存，不覆盖你已有的课程进度。</p>
+      <button id="setup-back" class="quiet" hidden>← 返回当前记录</button>
+    </div>
+  </section>
+
+  <main id="workspace" class="workspace" hidden>
+    <div class="workspace-heading">
+      <div><p class="eyebrow">THE PROOF WORKBENCH</p><h1>给每一步，留下证据。</h1><p id="workspace-subtitle" class="muted"></p></div>
+      <div class="record-actions"><label class="sr-only" for="record-select">切换学习记录</label><select id="record-select"></select><button id="new-record" class="quiet">＋ 新记录</button><a id="export-link" class="quiet" download>导出记录 ↓</a></div>
+    </div>
+    <div id="demo-note" class="mode-note" hidden><span class="note-dot"></span><p><strong>离线演示</strong> · 可以体验选题、提示、记录和复测。原答会保存为“待核实”，接入真实模型后才能自动审查证明。</p></div>
+    <div class="workbench-grid">
+      <section class="learning-column" aria-label="当前学习">
+        <article class="problem-card">
+          <div class="card-top"><span class="eyebrow">CURRENT QUESTION</span><span id="task-mode" class="pill"></span></div>
+          <div class="problem-meta"><span id="topic-label"></span><span>·</span><span id="source-label"></span></div>
+          <h2 id="problem-title"></h2>
+          <p id="problem-prompt" class="problem-prompt"></p>
+          <details class="conventions"><summary>查看定义约定</summary><p id="conventions"></p></details>
+          <div class="problem-footer"><span id="task-status"></span><button id="next-button" class="quiet">跳过并换题 →</button></div>
+        </article>
+
+        <article class="answer-card">
+          <div class="section-label"><h2>你的证明</h2><span id="attempt-label" class="small muted">首次作答</span></div>
+          <form id="answer-form">
+            <label class="sr-only" for="answer">输入你的证明</label>
+            <textarea id="answer" rows="7" maxlength="16000" placeholder="从已知条件开始，写下你的论证。&#10;不必和标准解法一样，但请说明每个关键步骤。"></textarea>
+            <div class="answer-meta"><span>支持文字与 Unicode 数学符号</span><span id="char-count">0 / 16000</span></div>
+            <div class="answer-actions"><button id="submit-button" class="primary" type="submit">提交证明 <span>↗</span></button><button id="recheck-button" class="quiet" type="button" hidden>重新审查原答</button><span id="busy-status" class="small muted" role="status"></span></div>
+          </form>
+          <div class="help-row"><span class="small muted">需要支持？</span><button id="hint-button">提示 H1</button><button id="explain-button">解释概念</button><button id="solution-button">完整解答</button></div>
+          <p id="help-note" class="small muted">只在你请求时提供帮助。帮助后的结果会单独记录。</p>
+        </article>
+
+        <section class="conversation" aria-label="本题记录"><div class="section-label"><h2>本题记录</h2><span class="small muted">原答与修补分别保留</span></div><div id="messages"></div></section>
+      </section>
+
+      <aside class="insight-column">
+        <section class="insight-card"><div class="section-label"><h2>学习证据</h2><span class="eyebrow">EVIDENCE</span></div><p class="small muted">按已审查的作答计数，不是掌握概率。</p><div id="dimensions" class="dimensions"></div><div class="evidence-legend"><span>● 独立</span><span>○ 辅助 / 修补</span><span>↻ 重复题</span></div><details id="evidence-details"><summary>查看每次尝试</summary><div id="evidence-list"></div></details></section>
+        <section class="insight-card"><div class="section-label"><h2>复测队列</h2><span id="review-count" class="number-badge">0</span></div><p class="small muted">换一道未见题，再确认能否重建证明。</p><div id="review-list"></div><button id="review-button" class="secondary full">开始到期复测 →</button><button id="new-session" class="quiet full">开启下一次学习</button></section>
+        <section class="insight-card team-card"><div class="section-label"><h2>背后的协作</h2><span class="status-dot"></span></div><div class="team-roles"><div><b>T</b><span>主导师<small>解释与反馈</small></span></div><div><b>D</b><span>教研员<small>范围与选题</small></span></div><div><b>V</b><span>审查员<small>独立检查原证</small></span></div><div><b>A</b><span>测评员<small>迁移与延迟复测</small></span></div></div><details><summary>查看本记录的调度轨迹</summary><ol id="trace-list" class="trace-list"></ol></details></section>
+        <section class="insight-card"><h2>已学范围</h2><div id="scope-tags" class="scope-tags"></div><p class="small muted">由你勾选，仅约束出题范围。</p><details><summary>之前的题目</summary><div id="archive-list"></div></details></section>
+      </aside>
+    </div>
+  </main>
+  <footer>PROOF LEARNING <span>v0.1 · 个人学习原型</span><span>理解需要证据，进步值得保留。</span></footer>
+
+  <dialog id="about-dialog">
+    <div class="dialog-top"><p class="eyebrow">DESIGNED AROUND EVIDENCE</p><button id="about-close" class="quiet" aria-label="关闭设计说明">关闭 ×</button></div>
+    <h2>四个角色，一份可追溯记录。</h2>
+    <p>程序控制器决定哪些操作可以发生；四个角色只提交建议与判断。全局记录由控制器统一写入，避免多个角色互相覆盖进度。</p>
+    <dl class="design-list"><dt>① 教研选题</dt><dd>只在你声明学过的范围内，从已核对的题库选择活动。</dd><dt>② 独立审查</dt><dd>审查员读取题目和你的原证明，认可题目允许的不同解法。判断不可靠时标记待核实。</dd><dt>③ 分离证据</dt><dd>首次无提示、提示后修补、看过答案与重新审查各自留痕，不互相覆盖。</dd><dt>④ 新题复测</dt><dd>下一次学习与延迟复测使用未见题；“开始下一次学习”不会让日期提前到期。</dd></dl>
+    <p class="small muted">这是一套规则驱动、可接模型的试验系统。尚未证明它比单导师更有效；自动审查也不等同于形式化证明。当前只支持本机单用户，不含手写识别、教材检索或模型训练。</p>
+  </dialog>
+</body>
+</html>
