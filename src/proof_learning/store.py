@@ -54,7 +54,7 @@ class Store:
         with self.connect() as db:
             row = db.execute("SELECT state FROM sessions WHERE id=?", (session_id,)).fetchone()
         if row is None:
-            raise DomainError("找不到这份学习记录。", 404)
+            raise DomainError("Learning record not found.", 404)
         return json.loads(row["state"])
 
     def previously_seen(self, excluding_session: str) -> set[str]:
@@ -78,7 +78,7 @@ class Store:
                              (session_id, request_id)).fetchone()
         if row:
             if row["fingerprint"] != fingerprint:
-                raise DomainError("请求编号已被另一项操作使用。请刷新后重试。", 409)
+                raise DomainError("This request ID was used for a different operation. Refresh and try again.", 409)
             return json.loads(row["result"])
         return None
 
@@ -90,12 +90,12 @@ class Store:
                                 (state["id"], command["request_id"])).fetchone()
             if cached:
                 if cached["fingerprint"] != fingerprint:
-                    raise DomainError("请求编号冲突。", 409)
+                    raise DomainError("Request ID conflict.", 409)
                 return json.loads(cached["result"])
             changed = db.execute("UPDATE sessions SET version=?,state=? WHERE id=? AND version=?",
                                  (state["version"], encode(state), state["id"], expected_version)).rowcount
             if changed != 1:
-                raise DomainError("学习记录已在另一窗口更新。已保留原记录，请刷新后继续。", 409)
+                raise DomainError("This learning record was updated in another window. The stored record is preserved; refresh to continue.", 409)
             db.execute("INSERT INTO commands VALUES (?,?,?,?)",
                        (state["id"], command["request_id"], fingerprint, encode(result)))
             db.execute("INSERT INTO events(session_id,version,action,payload,created_at) VALUES (?,?,?,?,?)",

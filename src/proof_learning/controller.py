@@ -54,14 +54,14 @@ class Controller:
         for task in self.tasks(state):
             for attempt in task["attempts"]:
                 judgment = attempt["reviews"][-1]
-                label = "待核实" if judgment["verdict"] == "uncertain" else "需修补"
+                label = "Needs verification" if judgment["verdict"] == "uncertain" else "Needs repair"
                 if judgment["verdict"] == "pass":
                     if attempt["independent_eligible"]:
-                        label = "延迟无提示通过" if task["review_kind"] == "delayed" else "首次独立通过"
+                        label = "Unassisted delayed-review pass" if task["review_kind"] == "delayed" else "First independent pass"
                     elif attempt["previously_seen"]:
-                        label = "重复题完成"
+                        label = "Repeated-item completion"
                     else:
-                        label = "辅助或反馈后完成"
+                        label = "Completion after assistance or feedback"
                 result.append({"attempt_id": attempt["id"], "task_id": task["id"],
                                "item_id": task["item_id"], "topic": BY_ID[task["item_id"]].topic,
                                "submitted_at": attempt["submitted_at"], "label": label,
@@ -97,8 +97,8 @@ class Controller:
             "review_id": review["id"] if review else None,
             "review_kind": review["kind"] if review else None,
         }
-        state["active"]["messages"].append({"kind": "intro", "text": "先独立尝试这一个问题。需要时可以主动要提示、概念解释或完整解答。", "at": self.clock().isoformat()})
-        self.trace(state, log("tutor", "呈现一个问题并等待作答", "rule"))
+        state["active"]["messages"].append({"kind": "intro", "text": "Try this problem independently first. You can request a hint, concept explanation, or full solution when needed.", "at": self.clock().isoformat()})
+        self.trace(state, log("tutor", "Present one problem and wait for an answer", "rule"))
         if review:
             review.update(status="active", task_id=state["active"]["id"])
 
@@ -106,7 +106,7 @@ class Controller:
         candidates = [item for item in ITEMS if item.id in PRACTICE_IDS
                       and item.topic in state["scope"] and item.id not in self.seen_ids(state)]
         if not candidates:
-            raise DomainError("本范围的示例练习已用完。剩余题目保留作复测；可查看复测队列，或以新的学习记录选择更广的已学范围。")
+            raise DomainError("No practice items remain in this scope. Remaining items are reserved for review. Check the review queue, or start a new record with a broader self-reported study scope.")
         item, entry = self.team.designer.choose(candidates, self.evidence(state))
         self.trace(state, entry)
         self.assign(state, item)
@@ -119,7 +119,7 @@ class Controller:
     def assign_review(self, state: dict):
         due = sorted((r for r in state["reviews"] if self.due(state, r)), key=lambda r: r["due_at"])
         if not due:
-            raise DomainError("暂时没有可开始的复测。下一次学习复测需要开启新的学习会话；延迟复测还需要到达预定日期。")
+            raise DomainError("No review is available yet. Next-session reviews require a new study session; delayed reviews also require the scheduled date.")
         for review in due:
             all_seen = self.seen_ids(state) | self.store.previously_seen(state["id"])
             candidates = [item for item in ITEMS if item.topic == review["topic"]
@@ -129,7 +129,7 @@ class Controller:
                 self.trace(state, entry)
                 self.assign(state, item, review)
                 return
-        raise DomainError("这组复测没有剩余的未见题。需要扩充并核验题库；不会把看过的题当作新复测。")
+        raise DomainError("No unseen items remain for these reviews. The item pool needs expansion and validation; seen items will not be used as new review items.")
 
     def schedule_reviews(self, state: dict, topic: str, source: str):
         # One pair per topic in this finite pilot. Additional adaptive scheduling is future work.
@@ -140,7 +140,7 @@ class Controller:
             state["reviews"].append({"id": ident(), "topic": topic, "kind": kind,
                                       "due_at": due_at.isoformat(), "earliest_session": state["study_session"] + 1,
                                       "status": "pending", "source": source, "task_id": None})
-        self.trace(state, log("assessor", "建立下一次学习与延迟复测队列", "rule"))
+        self.trace(state, log("assessor", "Schedule next-session and delayed reviews", "rule"))
 
     def review_attempt(self, state: dict, attempt: dict):
         active = state["active"]
@@ -153,7 +153,7 @@ class Controller:
             "assessment" if active["review_id"] and not active["hint_level"] and not active["solution_seen"] else "practice")
         active["messages"].append({"kind": "feedback", "text": self.team.tutor.feedback(judgment),
                                    "at": self.clock().isoformat(), "attempt_id": attempt["id"]})
-        self.trace(state, log("tutor", "呈现审查结论并保留原答", "rule"))
+        self.trace(state, log("tutor", "Present the review and retain the original answer", "rule"))
         if active["review_id"]:
             review = next(r for r in state["reviews"] if r["id"] == active["review_id"])
             review["status"] = ("passed" if attempt["independent_eligible"] else "assisted") if judgment.verdict == "pass" else "active"
@@ -166,16 +166,16 @@ class Controller:
             return cached
         state = self.store.get(session_id)
         if command.version != state["version"]:
-            raise DomainError("学习记录已更新。请刷新后继续，当前输入仍可保留。", 409)
+            raise DomainError("This learning record has changed. Refresh to continue; you can keep your current input.", 409)
         active = state["active"]
         item = BY_ID[active["item_id"]]
         action = command.action
         if action == "submit":
             answer = command.answer.strip()
             if not answer:
-                raise DomainError("请先写下你的证明。")
+                raise DomainError("Write your proof before submitting.")
             if active["status"] == "passed":
-                raise DomainError("本题已有通过记录。请选择新题，或重新审查原答。")
+                raise DomainError("This problem already has a passing review. Choose a new problem or recheck the original answer.")
             active["previously_seen"] = active["previously_seen"] or item.id in self.store.previously_seen(state["id"])
             attempt = {"id": ident(), "answer": answer, "submitted_at": self.clock().isoformat(),
                        "hint_level": active["hint_level"], "solution_seen": active["solution_seen"],
@@ -187,21 +187,21 @@ class Controller:
             self.schedule_reviews(state, item.topic, attempt["id"])
         elif action == "recheck":
             if not active["attempts"]:
-                raise DomainError("还没有可重新审查的原答。")
+                raise DomainError("There is no submitted answer to recheck yet.")
             self.review_attempt(state, active["attempts"][-1])
         elif action in ("hint", "solution", "explain"):
             if action == "hint":
                 if active["hint_level"] >= 3 or active["solution_seen"]:
-                    raise DomainError("本题的分级提示已经展示完毕。")
+                    raise DomainError("All graded hints for this problem have already been shown.")
                 active["hint_level"] += 1
                 content = item.hints[active["hint_level"] - 1]
-                entry = log("tutor", f"按请求给出 H{active['hint_level']} 提示", "reference")
+                entry = log("tutor", f"Provide the requested H{active['hint_level']} hint", "reference")
             elif action == "solution":
                 if active["solution_seen"]:
-                    raise DomainError("完整解答已经显示在本题记录中。")
+                    raise DomainError("The full solution is already shown in this problem record.")
                 active["solution_seen"] = True
                 content = item.solution
-                entry = log("tutor", "按请求直接展示完整解答", "reference")
+                entry = log("tutor", "Show the full solution as requested", "reference")
             else:
                 # Even general explanation can affect performance on this task.
                 active["hint_level"] = max(2, active["hint_level"])
@@ -216,11 +216,11 @@ class Controller:
             self.assign_review(state)
         elif action == "new_session":
             state["study_session"] += 1
-            self.trace(state, log("controller", "开启下一次学习，保留当前任务和原始证据", "rule"))
+            self.trace(state, log("controller", "Start a new study session while retaining the current task and original evidence", "rule"))
         elif action == "resume":
             target = next((task for task in state["archive"] if task["id"] == command.task_id), None)
             if target is None:
-                raise DomainError("找不到可恢复的题目。")
+                raise DomainError("The problem to resume was not found.")
             state["archive"].remove(target)
             self.archive_current(state)
             state["active"] = target
@@ -232,7 +232,7 @@ class Controller:
                 review = next(r for r in state["reviews"] if r["id"] == target["review_id"])
                 if review["status"] == "unfinished":
                     review["status"] = "active"
-            self.trace(state, log("controller", "恢复之前的题目与原有帮助记录", "rule"))
+            self.trace(state, log("controller", "Resume the earlier problem with its existing help history", "rule"))
         state["version"] += 1
         result = self.public(state)
         return self.store.commit(state, command.version, raw, result, self.clock().isoformat())
@@ -243,9 +243,12 @@ class Controller:
     def public(self, state: dict) -> dict:
         evidence = self.evidence(state)
         dimensions = {}
+        delayed_task_ids = {task["id"] for task in self.tasks(state)
+                            if task["review_kind"] == "delayed"}
         for dimension in ("definitions", "tool_selection", "proof_construction", "transfer", "delayed_recall"):
             matching = [e for e in evidence if e["latest_verdict"] == "pass"
-                        and ((dimension in e["dimensions"]) if dimension != "delayed_recall" else e["label"] == "延迟无提示通过")]
+                        and ((dimension in e["dimensions"]) if dimension != "delayed_recall" else
+                             e["independent_eligible"] and e["task_id"] in delayed_task_ids)]
             dimensions[dimension] = {"independent": sum(e["independent_eligible"] for e in matching),
                                      "assisted": sum(not e["independent_eligible"] and not e["previously_seen"] for e in matching),
                                      "repeated": sum(e["previously_seen"] for e in matching)}

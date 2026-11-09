@@ -1,119 +1,131 @@
-# 设计介绍：让协作围绕学习证据发生
+# Design: collaboration around learning evidence
 
-这个项目采用“确定性教学控制器 + 四个有边界的角色 + 一份共享证据记录”。核心问题是：系统给出了正确的证明，并不能推出学生能够独立证明。架构需要把这两件事分别处理。
+The system uses a deterministic teaching controller, four bounded roles, and a shared evidence record. A system-generated correct proof does not establish that a learner can prove the result independently. The architecture records those facts separately.
 
-## 与智能体协作调参的差异
+## Comparison with multi-agent tuning
 
-| 维度 | 多智能体调参 / AutoML | 数学学习 | 对本项目的影响 |
+| Dimension | Multi-agent tuning / AutoML | Mathematics learning | Consequence for this project |
 | --- | --- | --- | --- |
-| 优化对象 | 模型配置、训练流程或工作流 | 学生的理解与独立能力 | 调整教学活动，不把训练模型权重作为第一步 |
-| 状态 | 配置、数据划分、日志大多可直接读取 | 理解程度只能通过作答间接推断 | 保存具体证据与不确定性，先不用未经校准的掌握率 |
-| 实验可重置性 | 往往可以从同一检查点重复试验 | 学生看过提示后，知识状态已改变 | 原答、帮助暴露、重复题必须分别记录 |
-| 反馈速度 | 一次实验结束可读出指标 | 答对可能来自提示，保持效果延迟显现 | 同时安排首次无提示和延迟新题复测 |
-| 成功指标 | 验证集性能、训练成本等 | 正确理解、证明构造、迁移和保持 | 不用“当场答对率”单独优化教学 |
-| 协作结构 | 提案、执行、评估可以批量循环 | 需要等真实学生作答才能推进 | 使用可暂停状态机；不能让智能体自行模拟学生完成进度 |
+| Optimization target | Model configuration, training process, or workflow | Learner understanding and independent performance | Adapt teaching activities before considering model-weight training |
+| State | Configurations, data splits, and logs are largely observable | Understanding is inferred indirectly from responses | Preserve concrete evidence and uncertainty; avoid uncalibrated mastery scores |
+| Resetting experiments | Often possible from a common checkpoint | Seeing a hint changes the learner's knowledge | Separate original answers, help exposure, and repeated items |
+| Feedback timing | Metrics are available after an experiment | Immediate correctness may depend on help; retention appears later | Observe first unassisted attempts and later unseen-item responses |
+| Success measures | Validation performance, training cost, and similar metrics | Understanding, proof construction, transfer, and retention | Do not optimize teaching solely for immediate correctness |
+| Collaboration | Proposals, execution, and evaluation can run in batches | Progress requires an actual learner response | Pause for the learner; agents cannot simulate a student to award progress |
 
-可借鉴调参系统的“提案 → 执行 → 反馈 → 记录”闭环。需要改变的是反馈的解释，以及哪些动作可以当成可比较的实验。这里把 POMDP 当作问题的描述方式：学生真实理解是隐藏状态，作答是有限观察；v0.1 没有训练 POMDP 或强化学习策略。
+A proposal/execution/feedback/record cycle is useful, but the meaning of feedback and the comparability of experiments differ. POMDP is a way to describe hidden understanding and limited observations. Version 0.1 does not train a POMDP or reinforcement-learning policy.
 
-## 系统结构
+## Structure
 
 ```mermaid
 flowchart TD
-    U["学习者"] --> C["教学控制器"]
-    C --> D["教研选题"]
-    C --> V["证明审查"]
-    C --> A["复习测评"]
+    U["Learner"] --> C["Teaching controller"]
+    C --> D["Practice selection"]
+    C --> V["Proof review"]
+    C --> A["Assessment selection"]
     D --> C
     V --> C
     A --> C
-    C --> T["主导师界面"]
+    C --> T["Tutor interface"]
     T --> U
-    C --> S["SQLite 证据记录"]
+    C --> S["SQLite evidence"]
     S --> C
-    K["已核对题库与先修范围"] --> C
+    K["Curated items and prerequisites"] --> C
 ```
 
-角色只返回结构化建议。控制器限制候选范围、校验结果，并作为唯一记录提交入口。SQLite 中的一份记录持有当前题、历史题、原答、审查版本、帮助记录和复测队列。每条命令另有不可由 API 改写的事件日志。
+Roles return structured proposals or results. The controller limits candidates, validates results, and owns state commits. Each SQLite record contains the current task, archived tasks, submitted answers, judgment history, help messages, and review queue. Commands also have an event log that the API cannot rewrite.
 
-“不可改写”指本应用不提供覆盖历史的接口，并非数据库具有防管理员篡改能力。个人学习原型不需要伪装成考试监考系统。
+Append-only through the API does not mean tamper-proof against a database administrator. This is a personal learning prototype, not a proctoring system.
 
-## 每个角色看到什么
+## Role visibility
 
-| 角色 | 输入 | 输出及限制 |
+| Role | Input | Output and restrictions |
 | --- | --- | --- |
-| 教研员 | 控制器过滤后的候选题、实际证据摘要 | 一个已有题目 ID；越界或失败时按题单顺序回退 |
-| 主导师 | 概念说明请求与核对过的概念材料 | 简短讲解；当前题的完整解答不会作为讲解输入 |
-| 审查员 | 原题、学生原证明、定义约定、可支持的证据维度 | `pass / gap / uncertain`、首个缺口、实际使用方法；不接收导师初判或标准解答 |
-| 测评员 | 到期类型、未见候选题、实际证据摘要 | 一个未见题 ID；日期和新颖性由程序校验 |
+| Teaching designer | Controller-filtered candidates and recent evidence summaries | One existing item ID; invalid choices or failures fall back to the first allowed item |
+| Main tutor | A concept request and curated concept reference | A short explanation; the current exercise and its solution are not supplied |
+| Proof reviewer | Problem, submitted proof, conventions, allowed evidence dimensions, and self-reported scope | `pass / gap / uncertain`, first essential gap, and demonstrated methods; no tutor judgment or reference solution is supplied |
+| Assessment agent | Due-review kind, eligible unseen candidates, and recent evidence summaries | One unseen item ID; timing and novelty are enforced by the controller |
 
-审查员不负责决定是否“独立”。它只评价数学论证；独立资格由提交当时的帮助记录与尝试次数决定。主导师展示审查反馈时使用固定模板，避免第二次生成改变审查含义。
+The reviewer evaluates the argument, not independence. Independence eligibility is captured from assistance, prior attempts, and repeated exposure at submission. The tutor renders review feedback with a fixed template so a second generation does not change its mathematical meaning.
 
-不同角色可以使用相同模型。本版用一次独立请求实现一次角色任务，没有自治工具执行，没有任意代码运行，也没有多个角色无休止辩论。
+Roles may share a model. Each role task uses a separate request. The MVP has no autonomous tool execution, arbitrary code execution, or open-ended agent debate.
 
-## 状态和交互
+## State and interaction
 
 ```mermaid
 stateDiagram-v2
     [*] --> Practice
-    Practice: 辅导练习
-    Assessment: 无提示复测
-    Pending: 待核实
-    Checked: 已审查
-    Practice --> Checked: 提交原证明
-    Assessment --> Checked: 提交原证明
-    Assessment --> Practice: 请求帮助
-    Practice --> Pending: 审查不确定或失败
-    Assessment --> Pending: 审查不确定或失败
-    Pending --> Checked: 重新审查
-    Pending --> Practice: 请求讲解
-    Checked --> Practice: 修补或新练习
-    Checked --> Assessment: 开始到期新题
+    Practice: Tutored practice
+    Assessment: Unassisted assessment
+    Pending: Needs verification
+    Checked: Reviewed
+    Practice --> Checked: Submit proof
+    Assessment --> Checked: Submit proof
+    Assessment --> Practice: Request help
+    Practice --> Pending: Uncertain or failed review
+    Assessment --> Pending: Uncertain or failed review
+    Pending --> Checked: Recheck
+    Pending --> Practice: Request explanation
+    Checked --> Practice: Repair or new practice
+    Checked --> Assessment: Start eligible unseen review
 ```
 
-`mode` 与 `status` 是两个字段。模式说明当前允许的教学互动；状态说明题目是否等待作答、需要修补、待核实或已通过。成功重新审查后会退出待核实模式。
+`mode` and `status` are separate fields. Mode describes the interaction; status distinguishes awaiting an answer, needing repair, unresolved review, and a pass. A resolved recheck exits unresolved mode. The existing `pending` status means an uncertain completed review, not a durable queued job.
 
-用户始终可以直接要求完整解答。系统记录帮助暴露，不用教学规则阻拦明确的学习方式切换。“解释概念”保守记作 H2 级帮助；H1/H2/H3 的粒度来自当前题库，尚未按难度校准。
+Learners may request a complete solution immediately. The system records help without blocking an explicit request to switch learning approach. Concept explanations conservatively raise `hint_level` to at least H2. This maximum level does not imply that individual H1 and H2 hints were displayed; the next hint is H3. Hint levels are not calibrated for difficulty.
 
-## 为什么不把修改后的答案覆盖原答
+## Preserving first attempts
 
-一次尝试保存原始文本、时间、当时的帮助级别、是否看过答案、是否见过同题、独立资格和全部审查版本。
+Each attempt stores submitted text, time, help level, whether the dedicated solution action was used, repeated-item exposure, independence eligibility, and every judgment. The attempt's answer is stripped of surrounding whitespace at initial submission; the command event preserves the original untrimmed input.
 
-- 首次证明缺少论证，听到反馈后补上：保存两份原答；第二份属于反馈后修补。
-- 提交前请求提示，再完成证明：记录辅助后完成。
-- 首次无提示证明被暂记待核实，重新审查后通过：保留首次不确定判断，也保留对同一原答的后续通过判断；不凭空增加一次尝试。
-- 原来判通过，复核发现漏洞：当前证据撤回通过，但原来的判断仍可审计。
-- 新记录再次呈现旧题：计入重复题，不能恢复“首次独立”身份。
+- A learner fills a gap after feedback: retain both attempts; the second is repair after feedback.
+- A learner requests help before completing the proof: record assisted completion.
+- An unassisted first proof initially receives `uncertain`, then passes a recheck: retain both judgments of the same attempt without inventing another attempt.
+- A pass is retracted after a gap is found: current pass evidence is removed, while the earlier judgment remains visible.
+- A new record reuses a seen problem: classify it as repeated rather than restoring first-independent eligibility.
 
-证据面板显示各维度的通过条数，分独立、辅助/修补和重复题。它不是学习成绩，不是正确率，也不是掌握概率。同题反复修补可能产生多条辅助证据，因此不能把条数当作横向能力排名。
+The evidence panel counts passing attempts by dimension and by independent, assisted/repaired, and repeated categories. These counts are not grades, correctness rates, mastery probabilities, or suitable rankings between learners. Repeated repairs can produce multiple assisted entries.
 
-## 延迟复测
+`solution_seen` describes the dedicated solution action. Some H3 hints provide substantial or complete answer content while that flag remains false. The exact displayed messages remain evidence of exposure; the flag alone cannot prove that no answer content was shown. Likewise, a prescribed method can still receive a tool-selection dimension under the current rubric. Revising exposure or skill-attribution semantics requires a separate coordinated change.
 
-每个主题首次尝试或获得帮助后建立一对任务：下一次学习、默认七天后。这里的七天是可调整起点，不是经过优化的通用间隔。
+## Delayed reviews
 
-只有满足会话编号和实际时间条件，才可开始相应复测。测评员从该主题的未见题中挑选一道；本地其他记录已经见过的题也会排除。题库不足时明确报出不足，不重复旧题后冒充新题。
+The first submission or help event on each topic schedules one next-session review and one delayed review, seven days later by default. Seven days is configurable, not a universally optimized interval. Later help or practice on the same topic does not reset the scheduled date.
 
-在复测中求助、首次失败后的修补或看过解答之后的完成，不产生延迟无提示通过证据。下一次学习可以与上次发生在同一天；它不被称为延迟保持证据。
+A review becomes eligible only when its session and clock conditions hold. The assessment role chooses an unseen item in that topic, excluding items seen in other records in the same local database. If the finite pool is exhausted, the application reports that fact rather than calling an old item new.
 
-v0.1 的复测间隔固定，每主题只有两道复测题；失败后无限扩展题目和动态重排间隔尚未实现。
+Help during the review, repair after a first failure, or completion after a solution does not create an unassisted delayed-review pass. Next-session reviews can occur on the same day and are not counted as delayed-review evidence. However, related-topic help immediately before an eligible delayed item is possible. Eligibility therefore establishes compliance with the schedule and item-local assistance rules, not an uninterrupted retention interval or stable mastery. Pretagged transfer items similarly do not establish general transfer by themselves.
 
-## 一致性与失败
+Version 0.1 has two review items per topic and a fixed configured interval. Unlimited replacement items and adaptive rescheduling after failures are deferred.
 
-每个写操作带 `request_id` 和记录版本。相同请求重新发送只会返回已提交结果；同一编号换内容会被拒绝。两个窗口同时修改同一版本，SQLite 事务只允许一个成功，另一个得到 409 并重新读取状态。
+## Consistency and failure
 
-模型调用不持有数据库写锁。代价是两个并发请求可能都已完成推理；冲突处理保证不重复提交证据，但不能撤销已产生的模型费用。
+Every command carries `request_id` and the record version. Replaying an identical committed request returns its cached result; reusing its ID with another body is rejected. If two requests modify the same version, SQLite permits only one commit. The other receives a conflict response or, for an exact duplicate, the saved result.
 
-超时、拒答、输出不完整、无效 JSON 和模式校验失败都落入待核实。选题和讲解可以回退到核对过的题库与材料；证明正确性不能用关键词规则冒充审查。
+Model calls run outside the database write transaction. Concurrent submissions can therefore both invoke inference before deduplication at commit. State is not duplicated, but already incurred model costs cannot be reversed.
 
-结构化输出保证字段形状，不保证数学正确。提示词要求不泄露完整解答，但语义上仍可能出现模型越界反馈；这需要真实评估。程序能强制保证的是：未经请求的题库解答不通过接口或静态页面下发。
+Submission is currently appended in memory, reviewed, and then committed with the command result. An application-process exit during review can lose that uncommitted answer. Browser drafts are not durable server receipts. A proposed receipt/job protocol is separate from the English-content update and is not implemented here. Adding a write before the call alone is insufficient because existing evidence projection assumes each attempt already has a review.
 
-## 为什么第一版不用更重的架构
+Timeouts, refusals, incomplete output, invalid JSON, and schema failures yield uncertain reviews. Selection and explanation may fall back to curated content; proof correctness is never simulated with keyword rules.
 
-| 选择 | 原因 | 何时再扩展 |
+Structured output checks shape, not mathematical truth. Prompts prohibit unrequested solutions, but generated feedback can still reveal one. Semantic leakage needs a separate live evaluation. The deterministic boundary excludes unrequested curated answers from initial API and static-page responses; it does not guarantee every generated message is pedagogically appropriate.
+
+## English-content compatibility
+
+The update changes project-authored copy and future model-language instructions without renaming database tables, API fields, topic/item IDs, status enums, action keys, browser-storage keys, or export format. No data migration is required. Delayed-review counts use the latest pass verdict, the attempt's preserved independence eligibility, and the owning task's delayed-review kind rather than a translated label.
+
+Stored answers, help messages, review strings, traces, command payloads, fingerprints, and cached results remain unchanged. An exact cached retry can return an earlier language; a fresh GET renders current English labels. Public problem text is reconstructed from the current curriculum, so an old task can display the translated problem. The baseline has no immutable curriculum snapshot; this update does not invent one.
+
+The event log records commands, not every model result or historical curriculum version. It is insufficient for exact replay by itself. Complete database backups must retain sessions, commands, and events. Any translation of authentic learner evidence for publication must be labeled and traceable to the original; it must not overwrite that original.
+
+## Why the MVP uses a small architecture
+
+| Choice | Reason | Possible future extension |
 | --- | --- | --- |
-| 显式 Python 状态机 | 当前动作少，约束可直接检查 | 多分支长期工作流明显增多时考虑图编排框架 |
-| SQLite | 个人原型易运行、可事务写入 | 多人并发部署时换认证、租户隔离与服务数据库 |
-| 核对过的小题库 | 能先观察流程错误和审查错误 | 扩大主题时加入教材检索与独立内容核验 |
-| 规则驱动复测 | 没有足够个人数据来拟合可靠策略 | 有稳定证据后评估知识追踪和调度策略 |
-| 模型审查且允许不确定 | 降低接入成本，保留可复核判断 | 高要求证明可增加第二种模型或形式化检查 |
+| Explicit Python state machine | Few actions and directly checkable constraints | Graph orchestration when branching long-running workflows justify it |
+| SQLite | Simple local execution and transactional writes | Authentication, tenant isolation, and a service database for multi-user use |
+| Small curated pool | Exposes workflow and review errors early | Textbook retrieval and independent content checks for wider scope |
+| Rule-based scheduling | Insufficient personal data for a reliable learned policy | Evaluate tracing and scheduling after collecting suitable evidence |
+| Model review with uncertainty | Low integration cost and revisable judgments | Another review method or formal checking where justified |
 
-“多智能体”在这里提供的是可隔离、可替换、可比较的职责。是否比一个同等预算的导师更有效，必须由后续对照评估回答。
+Multiple roles provide separable, replaceable, and comparable responsibilities. Whether they improve learning over an equal-budget single tutor requires a later controlled evaluation.
