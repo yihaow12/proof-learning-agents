@@ -81,6 +81,34 @@ changed-file inventory, compatibility limits, and the next acceptance steps.
 
 ## Remaining validation boundaries
 
+### Copy-only follow-up — 2026-11-22
+
+Task `PLA-03-20261109-01`, continued under `PLA-03-20261122-01`.
+Input candidate: `db4718675803972f8c08ea10028068970a7b22de`.
+The final candidate is the commit containing this entry, pinned in PR #1.
+
+Only two product strings changed: the evidence caption now says
+`Counts of passing attempts, not probabilities of mastery.` and the configured
+live-mode badge says `Live mode configured`. The latter is not a provider
+connectivity or grading-success claim. No state, API, math, selection, or storage
+logic changed.
+
+| Check executed for this follow-up | Result and boundary |
+| --- | --- |
+| `node --check src/proof_learning/static/app.js` | Passed on Node.js 24.22.3 |
+| Actual `app.js` bootstrap in Node VM with simulated DOM and `/api/config` | Passed for demo, configured live, and unavailable config; only the config endpoint was requested; no provider calls; not a browser or jsdom check |
+| Static caption and focused diff inspection; `git diff --check` | Passed |
+| Disposable local demo service | `/api/config` returned demo on Python 3.12.14 / FastAPI 0.141.1 |
+| Existing `scripts/browser_smoke.py` | Attempted once; Chromium 156.0.8078.79 aborted before page creation with `socket() failed: Operation not permitted`, SIGABRT; no page assertions/screenshots executed |
+| Existing jsdom integration | Not run: jsdom unavailable in the current runtime/cache; no dependency installed |
+| Backend suite | Not rerun locally: no backend change; the prior pinned 46-test evidence remains historical. New CI, when available, is recorded in the PR. |
+
+The browser attempt used Playwright 1.62.0 and an isolated temporary database,
+with a local-only readiness probe using `httpx.Client(trust_env=False)`.
+The temporary service was stopped and its data cleaned. No personal record,
+Windows system, live model, or real learner was used. Designated 01/02 signoff
+and 04 final-SHA browser acceptance remain separate requirements.
+
 | Area | Status and limitation |
 | --- | --- |
 | Real Chromium end-to-end and visual checks | No historical successful browser result. Chromium startup failed because the execution environment did not permit the required Unix socket. A browser script is available for a suitable environment. |

@@ -116,6 +116,22 @@ historical evidence remains in its original language.
 
 ## Acceptance handoff
 
+### Final copy follow-up, 2026-11-22
+
+`PLA-03-20261109-01` is continued under `PLA-03-20261122-01` from C1
+`db4718675803972f8c08ea10028068970a7b22de`. The evidence caption now specifies
+passing attempts, and the live badge says `Live mode configured`. These address
+Window 04 findings L01/L02 without changing behavior or implying verified model
+connectivity. The final candidate is the commit containing this section; PR #1
+pins its exact SHA for 00/01/02/04. The earlier 46-test/DOM results above apply
+to C1; follow-up execution and unrun checks are recorded separately in the ledger.
+
+No v0.2 implementation is included. At this follow-up, accessible task assignments
+do not supply the new 02 contract, 01 item packets, 04 revision approvals, or a
+confirmed v0.2 integration commit. Those are dependency inputs, not facts that can
+be inferred from an assignment. Synthetic development data may be used once the
+agreed interface and baseline are available; it cannot stand in for real 04 approval.
+
 The development candidate and verification evidence are ready for review. Window 01
 should check the mathematical translation and prime definition at the pinned SHA.
 Window 02 should verify the structural count and synthetic legacy compatibility.
