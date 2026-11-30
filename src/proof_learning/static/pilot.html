@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Synthetic practice pilot · Proof Learning</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="/static/pilot.css">
+  <script defer src="/static/pilot.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a href="/" class="brand"><span aria-hidden="true" class="brand-mark">∴</span>Proof Learning</a>
+    <span class="pill demo">Synthetic pilot</span>
+  </header>
+  <main class="pilot">
+    <h1>Practice sequences</h1>
+    <p class="muted">Use sample answers in this local integration pilot. Its questions and reviews are synthetic.</p>
+    <section class="pilot-picker" aria-label="Choose a sequence or resume a record">
+      <form id="start-form">
+        <label for="sequence">New sequence</label>
+        <div class="controls">
+          <select id="sequence"></select>
+          <button id="start" class="secondary">Start sequence</button>
+        </div>
+      </form>
+      <div id="records" hidden>
+        <label for="record">Saved records</label>
+        <select id="record"></select>
+      </div>
+    </section>
+    <p id="status" role="status" aria-live="polite"></p>
+    <section id="recovery" class="mode-note" hidden>
+      <p>The server response was interrupted. Confirm the saved request before continuing.</p>
+      <button id="confirm">Confirm last request</button>
+    </section>
+    <section id="work" hidden aria-label="Current practice sequence">
+      <div class="record-heading">
+        <h2 id="stage"></h2>
+        <a id="export" class="download" download>Download this record</a>
+      </div>
+      <div id="question" class="problem-card" hidden>
+        <h2 id="title"></h2>
+        <p id="statement" class="problem-prompt"></p>
+        <p id="conventions" class="small"></p>
+        <p id="source" class="small muted"></p>
+      </div>
+      <form id="answer-form" class="answer-card" hidden>
+        <label for="answer" id="answer-label">Your proof</label>
+        <textarea id="answer" rows="6" maxlength="16000" required></textarea>
+        <div class="controls">
+          <button id="submit" class="primary">Save proof for review</button>
+          <button id="hint" type="button" data-action="hint">Request hint</button>
+          <button id="solution" type="button" data-action="solution">Show solution</button>
+        </div>
+      </form>
+      <section id="help-section" class="insight-card" hidden><h2>Help released</h2><ol id="help"></ol></section>
+      <section id="history-section" class="insight-card" hidden><h2>Saved attempts</h2><div id="history"></div></section>
+      <section id="archive-section" class="insight-card" hidden><h2>Earlier questions</h2><div id="archive"></div></section>
+      <section class="insight-card">
+        <h2>Continue this sequence</h2>
+        <p id="timing"></p>
+        <div class="controls">
+          <button data-action="extra_practice">Practice another problem</button>
+          <button data-action="close_initial">Finish initial practice</button>
+          <button data-action="assign_immediate">Start immediate transfer</button>
+          <button data-action="assign_delayed">Start delayed retest</button>
+        </div>
+        <form id="close-form" hidden>
+          <label for="outcome">Immediate transfer outcome</label>
+          <div class="controls"><select id="outcome" required>
+            <option value="">Choose an outcome</option>
+            <option value="completed">Completed</option>
+            <option value="skipped">Skipped</option>
+            <option value="incomplete">Incomplete</option>
+          </select><button>Close learning episode</button></div>
+        </form>
+      </section>
+    </section>
+  </main>
+</body>
+</html>

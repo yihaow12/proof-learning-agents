@@ -1,0 +1,45 @@
+.pilot {
+  max-width: 780px;
+  margin: 36px auto 72px;
+  padding: 0 24px;
+}
+.pilot h1 { font: 38px/1.2 var(--serif); margin-bottom: 10px; }
+.pilot-picker, .record-heading, .controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.pilot-picker { align-items: end; gap: 14px 24px; margin: 24px 0; }
+.pilot label { display: block; font-weight: 600; margin-bottom: 6px; }
+.pilot select {
+  max-width: 100%;
+  padding: 9px;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+#start-form, #records, .controls { min-width: 0; max-width: 100%; }
+.record-heading { justify-content: space-between; padding: 10px 0; }
+.download { text-decoration: underline; text-underline-offset: 3px; }
+#work > section, #question, #answer-form { margin: 12px 0; }
+#question { padding: 24px; }
+#question p:last-child, #timing:empty { margin: 0; }
+#answer-form .controls, #close-form { margin-top: 12px; }
+#status { color: var(--green); }
+#status.error { color: #8a3c27; }
+#status:empty { display: none; }
+.pilot .mode-note { flex-wrap: wrap; }
+.pilot .insight-card { padding: 20px; }
+#history article + article { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 14px; }
+#history h3 { font-size: 14px; margin: 0 0 4px; }
+.answer-text, #help li, .review-text, #conventions { white-space: pre-wrap; overflow-wrap: anywhere; }
+#history p { margin-bottom: 6px; }
+#help { padding-left: 20px; margin: 0; }
+@media (max-width: 480px) {
+  .pilot { padding: 0 14px; margin-top: 24px; }
+  .pilot .answer-card, #question, .pilot .insight-card { padding: 15px; }
+  .topbar { height: 68px; }
+  .brand { font-size: 16px; }
+}
