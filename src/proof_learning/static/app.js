@@ -125,6 +125,7 @@ $("about-open").addEventListener("click",()=>$("about-dialog").showModal());$("a
 async function boot(){
   try{
     config=await api("/api/config");$("mode-badge").textContent=config.mode==="live"?"Live mode configured":"Offline demo";$("mode-badge").className=`pill ${config.mode}`;
+    $("pilot-link").hidden = !config.synthetic_pilot;
     config.topics.forEach((t,index)=>{
       topicNames[t.id]=t.label;const label=element("label","scope-option"),check=element("input"),text=element("span","",t.label);
       check.type="checkbox";check.value=t.id;check.checked=index===0;

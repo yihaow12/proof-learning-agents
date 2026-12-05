@@ -16,7 +16,9 @@ from .store import Store
 STATIC = Path(__file__).parent / "static"
 
 
-def create_app(controller: Controller | None = None) -> FastAPI:
+def create_app(controller: Controller | None = None, *, pilot_db: str | None = None,
+               pilot_worker: bool = True) -> FastAPI:
+    injected_controller = controller
     if controller is None:
         mode = os.getenv("PROOF_MODE", "demo")
         if mode not in ("demo", "live"):
@@ -24,7 +26,18 @@ def create_app(controller: Controller | None = None) -> FastAPI:
         provider = ResponsesProvider(os.getenv("OPENAI_API_KEY", ""), os.getenv("OPENAI_MODEL", "")) if mode == "live" else None
         controller = Controller(Store(os.getenv("PROOF_DB", "data/learning.db")), Team(provider),
                                 review_days=int(os.getenv("PROOF_REVIEW_DAYS", "7")))
-    app = FastAPI(title="Proof Learning Agents", version="0.1.0", docs_url=None, redoc_url=None)
+    if pilot_db is None and os.getenv("PROOF_V2_FIXTURES") == "1":
+        pilot_db = os.getenv("PROOF_V2_DB") or f"{controller.store.path}.synthetic-v2"
+    pilot = None
+    if pilot_db is not None:
+        from .v2_api import SyntheticPilot
+
+        pilot_team = Team()
+        if injected_controller and getattr(injected_controller.team.reviewer.provider, "is_synthetic", False) is True:
+            pilot_team = injected_controller.team
+        pilot = SyntheticPilot(pilot_db, pilot_team, controller.clock, worker=pilot_worker)
+    app = FastAPI(title="Proof Learning Agents", version="0.1.0", docs_url=None, redoc_url=None,
+                  lifespan=pilot.lifespan if pilot else None)
     app.state.controller = controller
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]", "testserver"])
 
@@ -39,7 +52,7 @@ def create_app(controller: Controller | None = None) -> FastAPI:
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"
-        if request.url.path.startswith("/api/sessions"):
+        if request.url.path.startswith(("/api/sessions", "/api/v2/")):
             response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -50,7 +63,8 @@ def create_app(controller: Controller | None = None) -> FastAPI:
     @app.get("/api/config")
     def config():
         return {"mode": controller.team.mode, "topics": [{"id": k, "label": v["label"], "prerequisites": v["prerequisites"]} for k, v in TOPICS.items()],
-                "review_days": controller.review_days, "version": "0.1.0"}
+                "review_days": controller.review_days, "version": "0.1.0",
+                "synthetic_pilot": pilot is not None}
 
     @app.post("/api/sessions", status_code=201)
     def start(payload: StartRequest):
@@ -72,5 +86,7 @@ def create_app(controller: Controller | None = None) -> FastAPI:
     def index():
         return FileResponse(STATIC / "index.html")
 
+    if pilot:
+        pilot.mount(app)
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     return app
