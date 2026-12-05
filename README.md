@@ -1,10 +1,10 @@
 # Proof Learning Agents
 
-A multi-agent prototype for **proof-based mathematics learning**: one problem at a time, independent proof review, help on request, preserved first attempts, and delayed reviews using unseen problems.
+A local tutor for **proof-based mathematics learning**. Work on one problem at a time, submit a proof for review, request a hint when you need one, and return later to try a different problem.
 
 The goal is to help learners reconstruct arguments independently. A correct first attempt, completion after help, and an unassisted response a week later are different kinds of evidence.
 
-**Status: v0.1 local, single-user MVP.** The default is an explicitly labeled offline demo. A configured OpenAI Responses API provider enables live model calls. Without a model, submitted proofs receive a needs-verification result, never a fabricated pass. Live reviewer accuracy and actual learning effects have not been measured.
+**v0.1 is a local, single-user prototype with an English learning interface.** The default offline demo saves submitted proofs with a “Needs verification” result. Live proof review requires a configured OpenAI Responses API model. Live reviewer accuracy and learning outcomes have yet to be measured.
 
 ## Run locally
 
@@ -34,7 +34,7 @@ Committed learning records are stored in `data/learning.db` under the working di
 
 ## Configure a live model
 
-The default mode remains `demo` even when an API key is already present. Set all of `PROOF_MODE=live`, `OPENAI_API_KEY`, and `OPENAI_MODEL`, then restart the server.
+The default mode remains `demo` even when an API key is already present. Set `PROOF_MODE=live`, `OPENAI_API_KEY`, and `OPENAI_MODEL`, then restart the server. The “Live mode configured” badge reports the selected configuration. A successful API call verifies connectivity.
 
 Windows PowerShell (replace the placeholders with your local configuration; never commit a key):
 
@@ -75,7 +75,7 @@ In live mode, the problem, proof, or evidence required by the current role is se
 | Proof reviewer | Checks the supplied problem, submitted proof, and conventions; accepts any route permitted by the problem | Submission or rechecking an existing answer |
 | Assessment agent | Chooses an unseen review problem | Starting an eligible review; date scheduling is deterministic |
 
-These roles have separate input/output contracts and contexts and may share one base model. Calls run on demand, sequentially; four continuously running processes are unnecessary. **The teaching controller is a program, not a fifth model**: it constrains candidates, controls mode changes, validates outputs, and commits state.
+These roles have separate input/output contracts and contexts and may share one base model. Calls run on demand, sequentially; four continuously running processes are unnecessary. The teaching controller is ordinary Python code. It limits which problems can be selected, switches learning modes, validates outputs, and saves the resulting state.
 
 See [Design](docs/DESIGN.md) for the architecture and tradeoffs.
 
@@ -85,8 +85,8 @@ See [Design](docs/DESIGN.md) for the architecture and tradeoffs.
 - H1/H2/H3 hints appear only on request. A complete solution may be requested before any attempt.
 - Concept explanations count as help. Requesting help during assessment switches the task to tutoring; subsequent completion cannot become that item's first independent pass.
 - First answers, first judgments, later repairs, and rechecks remain separate. Revising a judgment does not erase prior judgments.
-- Evidence counters cover definitions, tool selection, proof construction, pretagged transfer tasks, and delayed reviews. They are not calibrated mastery probabilities or proof of general transfer or retention.
-- Next-session and delayed reviews use unseen items. Repeatedly starting a new session does not advance the due date. Later help on the same topic does not reset that date.
+- Evidence counters include only attempts whose latest review passes. They track definitions, tool selection, proof construction, pretagged transfer tasks, and independent delayed-review passes.
+- The first submission or help request for a topic schedules two reviews with unseen items. Both require a later study session. The delayed review also requires the configured interval to elapse (seven days by default). Later help leaves the due date in place.
 - Reusing an item in another record within the same local database counts as repeated exposure. The application cannot detect exposure elsewhere.
 - Request IDs support idempotent retries. Versions and SQLite transactions prevent conflicting state overwrites. Concurrent requests can still both invoke the model before only one state change commits; inference or billing is not exactly once.
 - Unrequested curated solutions and hints are excluded from initial API responses, rendered pages, and exports. Requested help remains in the record. Some H3 hints disclose substantial or complete answers; `solution_seen` records the dedicated solution action, not all semantic answer exposure.
@@ -99,27 +99,31 @@ The update preserves database tables, API fields, stable topic/item IDs, status 
 
 ## Verification
 
+Use the interpreter from the virtual environment created above.
+
+**Windows PowerShell**
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -v
+```
+
+**macOS / Linux**
+
 ```bash
-python -m unittest discover -v
+.venv/bin/python -m unittest discover -v
 ```
 
 Backend tests require no key. They cover evidence separation, hidden curated-content exclusion, failure fallback, scope limits, repeated items across records, concurrency, idempotency, persistence, review dates, and API shapes. Finite integer enumeration looks for small counterexamples; **it is not a formal proof**.
 
 See the [validation ledger](docs/VALIDATION.md) for dated results, environments, and unrun checks. The repository also includes `scripts/browser_smoke.py` and 16 handcrafted cases for live reviewer evaluation.
 
-After configuring a key and model, explicitly run reviewer evaluation with:
-
-```bash
-python scripts/evaluate_reviewer.py --live
-```
+To run the optional live evaluation after configuring a key and model, use `.\.venv\Scripts\python.exe scripts/evaluate_reviewer.py --live` in PowerShell or `.venv/bin/python scripts/evaluate_reviewer.py --live` on macOS or Linux.
 
 This incurs API usage and does not modify the learning database. Results go to `data/reviewer-evaluation.json`, reporting matched verdicts, false passes, and abstentions. The small authored case set is not an independent academic benchmark, does not score semantic feedback leakage automatically, and cannot establish a learning benefit from multiple roles.
 
-## GitHub hosting
+## License and hosting
 
-The existing repository is [yihaow12/proof-learning-agents](https://github.com/yihaow12/proof-learning-agents), hosted privately. Baseline commit `4765cba0d63a045b3c5371e9c5526b604a4fb88f` has a successful [historical CI run](https://github.com/yihaow12/proof-learning-agents/actions/runs/42504248727). See the validation ledger for its coverage. Continue this repository rather than creating a duplicate. Project content prepared for GitHub must be English; authentic learner evidence must remain unchanged, with any translation explicitly labeled and linked to its source.
-
-The project includes an MIT license, run instructions, and a GitHub Actions workflow. Keys, local databases, drafts, and evaluation outputs are excluded by default. GitHub hosts the source; FastAPI, SQLite, and model calls still require a local machine or another server. GitHub Pages does not run this Python backend. The MVP binds to `127.0.0.1` by default and has no multi-user authentication, so it is not ready for public multi-user deployment.
+The source is available under the [MIT License](LICENSE). The Python application runs on your own machine and listens on `127.0.0.1` by default. GitHub hosts the source and runs the automated checks. The prototype has no multi-user authentication. Git ignores the local `.env` file, SQLite databases, and the default `data/` output directory. The browser keeps unsubmitted drafts in local storage.
 
 ## Layout
 
@@ -138,6 +142,8 @@ scripts/              Browser checks and reviewer evaluation
 docs/                 Design, API, validation, and references
 ```
 
-## Deferred work
+## Development status
 
-Handwriting recognition, textbook retrieval, generated and independently checked problems, formal proof checking, complete mock examinations, BKT/POMDP policy learning, record import, multi-user deployment, and real learning-effect studies are not implemented. Durable server-side submission before review is also a separate proposed change. Live reviewer evaluation and real learning sessions require their own configuration, evidence, and acceptance; they are not established by software-test success.
+Work on v0.2 is tracked in [the integration pull request](https://github.com/yihaow12/proof-learning-agents/pull/6). Its synthetic pilot exercises saving a proof before review, resuming interrupted reviews, and limiting extra practice to approved item revisions. These changes are under development. The v0.1 prototype selects exercises from the curated pool.
+
+Handwriting recognition, textbook retrieval, formal proof checking, record import, and multi-user deployment remain future work. Measuring proof-review accuracy requires live evaluation. Measuring learning requires evidence from learners, including how they perform on later unassisted problems.
