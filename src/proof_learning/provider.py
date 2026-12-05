@@ -37,17 +37,17 @@ class ResponsesProvider:
                 headers={"Authorization": "Bearer " + self._api_key},
             )
             if response.status_code >= 400:
-                raise ProviderError(f"模型接口暂不可用（HTTP {response.status_code}）。")
+                raise ProviderError(f"The model service is unavailable (HTTP {response.status_code}).")
             data = response.json()
             if data.get("status") != "completed":
-                raise ProviderError("模型输出未完成，本次保留为待核实。")
+                raise ProviderError("The model output is incomplete; this answer remains unverified.")
             parts = []
             for output in data.get("output", []):
                 if output.get("type") != "message":
                     continue
                 for content in output.get("content", []):
                     if content.get("type") == "refusal":
-                        raise ProviderError("模型未提供审查结果，本次保留为待核实。")
+                        raise ProviderError("The model did not provide a review; this answer remains unverified.")
                     if content.get("type") == "output_text":
                         parts.append(content["text"])
             parsed = schema.model_validate_json("".join(parts))
@@ -59,4 +59,4 @@ class ResponsesProvider:
             raise
         except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError, ValidationError):
             # Never persist raw HTTP responses, credentials, or unvalidated output.
-            raise ProviderError("模型连接或输出校验失败，本次保留为待核实。") from None
+            raise ProviderError("The model connection or output validation failed; this answer remains unverified.") from None
