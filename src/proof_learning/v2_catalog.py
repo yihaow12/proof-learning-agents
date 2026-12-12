@@ -5,6 +5,7 @@ no write or lookup-by-arbitrary-revision capability on this catalog.
 """
 
 import json
+import re
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -15,7 +16,27 @@ from .store import Store, encode
 SLOT_USES = {"initial": ("practice", "initial"), "supplemental": ("practice", "supplemental"),
              "immediate": ("reserved_immediate", None), "delayed": ("reserved_delayed", None)}
 FIXTURE_REVIEWER = "synthetic-review-double"
-BANK_VERSION = "preflight-fixtures-0.1"
+SEQUENCES = {"LC": "common-divisors-linear-combinations", "CD": "coprimality-divisibility"}
+LEGACY_BANK_VERSION = "preflight-fixtures-0.1"
+BANK_VERSION = "preflight-fixtures-0.2"
+CONTRACT_VERSION = "0.2.0-rc2"
+TIMING_POLICY_REVISION = "pilot-two-anchors-v2"
+SKILL_MAP_REVISION = "synthetic-family-map-r1"
+RUBRIC_REVISION = "synthetic-rubric-r1"
+RELEASE_POLICY = {
+    "contract_version": CONTRACT_VERSION,
+    "bank_version": BANK_VERSION,
+    "ready_for_assignment": True,
+    "timing_policy_revision": TIMING_POLICY_REVISION,
+    "immediate_anchor_event": "initial_phase_closed",
+    "delayed_anchor_event": "episode_closed",
+}
+LEGACY_POLICY = {
+    "bank_version": LEGACY_BANK_VERSION,
+    "timing_policy_revision": "window-00-20261127-two-events",
+}
+IMMUTABLE_FIELDS = ("revision_id", "item_id", "revision_no", "family_id", "novelty_group_id",
+                    "intended_use", "origin", "public_content", "private_content")
 
 
 def install_catalog(store):
@@ -115,7 +136,7 @@ def transition(db, revision_id, *, action, expected_version, content_hash, actor
     if not actor.strip() or not reason.strip():
         raise DomainError("A decision requires an actor and reason.")
     if action in {"approved", "rejected"}:
-        if not all([decision_ref, math_finding, use_finding]):
+        if not all(map(_text, (decision_ref, math_finding, use_finding))):
             raise DomainError("The review requires attributable mathematical and intended-use findings.")
         packet = db.execute("SELECT packet_opened FROM blind_reviews WHERE revision_id=?",
                             (revision_id,)).fetchone()
@@ -174,50 +195,174 @@ def private_packet(db, blind_id):
     return get_revision(db, row["revision_id"])
 
 
-def get_manifest(db, sequence_id, sequence_revision_id=None):
-    row = db.execute("""SELECT manifest_json FROM sequence_revisions WHERE sequence_id=?
+def _text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _validate_header(manifest, policy):
+    """Only the two registered sequence/family pairs share this synthetic skill map."""
+    required = {"sequence_id", "family_id", "sequence_revision_id", "revision_no", "evidence_kind",
+                "related_skill_map_revision", "rubric_revision", "revision_hashes", *policy, *SLOT_USES}
+    if (not isinstance(manifest, dict) or not required <= manifest.keys()
+            or manifest.keys() - required - {"supersedes"}
+            or ("supersedes" in manifest and not _text(manifest["supersedes"]))
+            or not _text(manifest["sequence_revision_id"])
+            or type(manifest["revision_no"]) is not int or manifest["revision_no"] < 1
+            or manifest["evidence_kind"] != "synthetic"
+            or manifest["sequence_id"] not in SEQUENCES.values()
+            or manifest["sequence_id"] != manifest["family_id"]
+            or manifest["related_skill_map_revision"] != SKILL_MAP_REVISION
+            or manifest["rubric_revision"] != RUBRIC_REVISION
+            or any(manifest[k] != v or type(manifest[k]) is not type(v) for k, v in policy.items())):
+        raise DomainError("Unsupported or incomplete synthetic sequence binding.", 409)
+    extras = manifest["supplemental"]
+    if not isinstance(extras, list) or len(extras) < 2:
+        raise DomainError("At least two supplemental revisions are required.", 409)
+    ids = [manifest["initial"], *extras, manifest["immediate"], manifest["delayed"]]
+    hashes = manifest["revision_hashes"]
+    if (not all(map(_text, ids)) or len(set(ids)) != len(ids) or not isinstance(hashes, dict)
+            or set(ids) != hashes.keys()
+            or any(not isinstance(h, str) or not re.fullmatch("[0-9a-f]{64}", h) for h in hashes.values())):
+        raise DomainError("Every slot requires a distinct revision and an exact content hash.", 409)
+
+
+def read_manifest(db, sequence_id, sequence_revision_id=None):
+    """Inspect a released row, including legacy history, without authorizing assignment."""
+    row = db.execute("""SELECT * FROM sequence_revisions WHERE sequence_id=?
                         AND state='released' AND (? IS NULL OR sequence_revision_id=?)
                         ORDER BY revision_no DESC LIMIT 1""",
                      (sequence_id, sequence_revision_id, sequence_revision_id)).fetchone()
     if row is None:
         raise DomainError("No released sequence is available.", 409)
-    return json.loads(row["manifest_json"])
+    try:
+        manifest = json.loads(row["manifest_json"])
+    except ValueError:
+        raise DomainError("Invalid stored sequence.", 409) from None
+    if (not isinstance(manifest, dict) or row["content_hash"] != Store.fingerprint(manifest)
+            or any(row[k] != manifest.get(k) for k in ("sequence_id", "sequence_revision_id", "revision_no"))):
+        raise DomainError("Stored sequence identity or hash mismatch.", 409)
+    return manifest
+
+
+def get_manifest(db, sequence_id, sequence_revision_id=None):
+    manifest = read_manifest(db, sequence_id, sequence_revision_id)
+    _validate_header(manifest, RELEASE_POLICY)
+    return manifest
+
+
+def has_approval_decision(db, revision):
+    """Match the immutable purpose-specific approval, including after a later withdrawal."""
+    event = db.execute("""SELECT e.* FROM content_events e JOIN blind_reviews b USING(revision_id)
+                          WHERE e.revision_id=? AND action='approved'
+                          AND b.packet_opened=1 AND length(trim(b.first_solution))>0
+                          ORDER BY approval_version DESC LIMIT 1""", (revision["revision_id"],)).fetchone()
+    if not event or event["actor"] != FIXTURE_REVIEWER or event["content_hash"] != revision["content_hash"]:
+        return False
+    payload = json.loads(event["payload_json"])
+    version = event["approval_version"]
+    decision = {k: v for k, v in payload.items()
+                if k not in {"approval_version", "intended_use", "practice_role", "rubric_revision"}}
+    if (event["fingerprint"] != Store.fingerprint(decision) or payload.get("expected_version") != version - 1
+            or any(payload.get(k) != event[k] for k in
+                   ("actor", "approval_version", "action", "content_hash", "revision_id"))
+            or any(k not in payload or payload[k] != revision[k] for k in
+                   ("intended_use", "practice_role", "rubric_revision"))
+            or not all(_text(payload.get(k)) for k in ("decision_ref", "math_finding", "use_finding"))):
+        return False
+    latest = db.execute("""SELECT action,approval_version FROM content_events WHERE revision_id=?
+                           ORDER BY approval_version DESC LIMIT 1""", (revision["revision_id"],)).fetchone()
+    return (latest["action"] == revision["approval_state"]
+            and latest["approval_version"] == revision["approval_version"]
+            and version + int(latest["action"] == "withdrawn") == latest["approval_version"])
+
+
+def _check_pin(db, manifest, slot, revision_id, *, publishing):
+    revision = get_revision(db, revision_id)
+    expected = SLOT_USES[slot]
+    immutable = {k: revision[k] for k in IMMUTABLE_FIELDS}
+    if (revision["family_id"] != manifest["family_id"]
+            or revision["origin"].get("evidence_kind") != "synthetic"
+            or revision["rubric_revision"] != manifest["rubric_revision"]
+            or revision["content_hash"] != manifest["revision_hashes"][revision_id]
+            or revision["content_hash"] != Store.fingerprint(immutable)
+            or (revision["intended_use"], revision["practice_role"]) != expected
+            or revision["reserved_lineage"] != int(expected[0] != "practice")
+            or not _text(revision["novelty_group_id"])
+            or not has_approval_decision(db, revision)
+            or (publishing and revision["approval_state"] != "approved")):
+        raise DomainError("Sequence revision, purpose or approval mismatch.", 409)
+    return revision
+
+
+def _validated_slots(db, manifest, *, publishing):
+    """Check all pins. A later withdrawal excludes only its own slot from an existing release."""
+    slots = {slot: [] for slot in SLOT_USES}
+    used = set()
+    for slot in SLOT_USES:
+        ids = manifest[slot] if slot == "supplemental" else [manifest[slot]]
+        for revision_id in ids:
+            revision = _check_pin(db, manifest, slot, revision_id, publishing=publishing)
+            group = revision["novelty_group_id"]
+            if slot in {"immediate", "delayed"} and group in used:
+                raise DomainError("Assessment novelty conflicts with an earlier slot.", 409)
+            used.add(group)
+            if revision["intended_use"] == "practice" and not practice_lineage_clear(db, revision_id):
+                if publishing:
+                    raise DomainError("Practice cannot inherit restricted sources.", 409)
+                continue
+            if revision["approval_state"] == "approved":
+                slots[slot].append(revision)
+    return slots
 
 
 def eligible_revisions(db, manifest, slot, seen_novelty_groups):
-    """Called under the assignment lock with a trusted, stored manifest."""
-    expected = SLOT_USES[slot]
-    ids = manifest[slot] if slot == "supplemental" else [manifest[slot]]
-    result = []
-    for revision_id in ids:
-        r = get_revision(db, revision_id)
-        if (r["approval_state"] == "approved" and r["family_id"] == manifest["family_id"]
-                and r["content_hash"] == manifest["revision_hashes"].get(revision_id)
-                and r["origin"].get("evidence_kind") == manifest["evidence_kind"]
-                and (r["intended_use"], r["practice_role"]) == expected
-                and r["novelty_group_id"] not in seen_novelty_groups
-                and (expected[0] != "practice" or practice_lineage_clear(db, revision_id))):
-            result.append(r)
-    return result
+    """Re-read the exact released row and recheck approval under the assignment lock."""
+    try:
+        current = get_manifest(db, manifest["sequence_id"], manifest["sequence_revision_id"])
+        if Store.fingerprint(current) != Store.fingerprint(manifest):
+            return []
+        revisions = _validated_slots(db, current, publishing=False)[slot]
+    except (DomainError, KeyError, TypeError, ValueError, AttributeError):
+        return []
+    return [r for r in revisions if r["novelty_group_id"] not in seen_novelty_groups]
 
 
 def release_fixture_manifest(db, manifest):
-    """Only a complete synthetic binding can be installed during development."""
-    if manifest["evidence_kind"] != "synthetic" or manifest["bank_version"] != BANK_VERSION:
-        raise DomainError("Production sequence bindings are inactive.", 409)
-    used = set()
-    extras = manifest["supplemental"]
-    if len(extras) < 2 or len(set(extras)) != len(extras):
-        raise DomainError("At least two distinct supplemental revisions are required.")
-    for slot in SLOT_USES:
-        revisions = eligible_revisions(db, manifest, slot, set())
-        expected_count = len(manifest[slot]) if slot == "supplemental" else 1
-        if len(revisions) != expected_count:
-            raise DomainError("Sequence revision, purpose or approval mismatch.", 409)
-        for r in revisions:
-            if slot in {"immediate", "delayed"} and r["novelty_group_id"] in used:
-                raise DomainError("Assessment novelty conflicts with an earlier slot.", 409)
-            used.add(r["novelty_group_id"])
+    """Validate before insertion. A refusal never changes the active released revision."""
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
+    _validate_header(manifest, RELEASE_POLICY)
+    previous = db.execute("""SELECT * FROM sequence_revisions WHERE sequence_id=?
+                             ORDER BY revision_no DESC LIMIT 1""", (manifest["sequence_id"],)).fetchone()
+    if (manifest["revision_no"] != (previous["revision_no"] + 1 if previous else 1)
+            or ("supersedes" in manifest and (not previous or manifest["supersedes"] != previous["sequence_revision_id"]))
+            or db.execute("SELECT 1 FROM sequence_revisions WHERE sequence_revision_id=?",
+                          (manifest["sequence_revision_id"],)).fetchone()):
+        raise DomainError("Sequence revision conflict.", 409)
+    try:
+        _validated_slots(db, manifest, publishing=True)
+    except (DomainError, KeyError, TypeError, ValueError, AttributeError):
+        raise DomainError("Invalid synthetic sequence content or approval.", 409) from None
     db.execute("""INSERT INTO sequence_revisions VALUES (?,?,?,?,?,'released',1)""",
                (manifest["sequence_revision_id"], manifest["sequence_id"], manifest["revision_no"],
                 encode(manifest), Store.fingerprint(manifest)))
+
+
+def upgrade_fixture_manifest(db, group):
+    """Append an rc2 successor only to a valid preflight release. Never rewrite old pins."""
+    previous = read_manifest(db, SEQUENCES[group])
+    if previous.get("bank_version") != LEGACY_BANK_VERSION:
+        _validate_header(previous, RELEASE_POLICY)
+        return
+    _validate_header(previous, LEGACY_POLICY)
+    # A withdrawn or newly restricted pin cannot be copied into a new release.
+    # Leave this historical binding read-only without blocking the other family.
+    active = _validated_slots(db, previous, publishing=False)
+    if sum(map(len, active.values())) != len(previous["revision_hashes"]):
+        return
+    number = previous["revision_no"] + 1
+    release_fixture_manifest(db, {
+        **previous, **RELEASE_POLICY, "revision_no": number,
+        "sequence_revision_id": f"SYN-{group}-rc2-r{number}",
+        "supersedes": previous["sequence_revision_id"],
+    })

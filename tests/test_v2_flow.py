@@ -16,22 +16,33 @@ from proof_learning.v2_receipts import ReceiptService, Submit
 from tests.helpers import Clock
 
 
-class PilotFlowTests(unittest.TestCase):
+def command_body(state, action, **fields):
+    body = {"protocol_version": 2, "version": state["version"],
+            "request_id": uuid4().hex, "action": action}
+    if action in ("close_initial", "assign_immediate", "close_episode", "new_session"):
+        for key in ("episode_id", "sequence_revision_id", "study_session_id"):
+            body[key] = state[key]
+    return body | fields
+
+
+class PilotHarness:
     def setUp(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.store = open_pilot_store(str(Path(directory.name) / "synthetic.db"))
         self.clock = Clock()
         install_fixtures(self.store)
-        controller = Controller(self.store, Team(), self.clock)
-        self.flow = FlowService(controller)
-        self.receipts = ReceiptService(controller, self.flow)
+        self.reopen()
         self.state = self.flow.start("common-divisors-linear-combinations")
         self.sid = self.state["id"]
 
+    def reopen(self, **options):
+        controller = Controller(self.store, Team(), self.clock)
+        self.flow = FlowService(controller, **options)
+        self.receipts = ReceiptService(controller, self.flow)
+
     def body(self, action, **kwargs):
-        return dict(protocol_version=2, version=self.state["version"], request_id=uuid4().hex,
-                    action=action, **kwargs)
+        return command_body(self.state, action, **kwargs)
 
     def command(self, action, **kwargs):
         self.state = self.flow.execute(self.sid, self.body(action, **kwargs))
@@ -39,11 +50,19 @@ class PilotFlowTests(unittest.TestCase):
     def target(self):
         return {key: self.state["active"][key] for key in ("task_id", "revision_id")}
 
+    def queue(self, answer="  Synthetic proof.  "):
+        result = self.receipts.execute(self.sid, Submit(**self.body("submit", **self.target(), answer=answer)))
+        self.state = result["state"]
+        return self.state["active"]["attempts"][-1]
+
     def submit(self):
-        self.receipts.execute(self.sid, Submit(**self.body("submit", **self.target(), answer="  Synthetic proof.  ")))
+        self.queue()
         self.receipts.run_next()
         self.state = self.flow.get(self.sid)
+        return self.state["active"]["attempts"][-1]
 
+
+class PilotFlowTests(PilotHarness, unittest.TestCase):
     def test_replayed_help_has_one_release_and_stale_submission_records_nothing(self):
         stale = Submit(**self.body("submit", **self.target(), answer="A saved draft."))
         body = self.body("hint", **self.target())

@@ -13,7 +13,7 @@ from pydantic import Field
 
 from .agents import Team
 from .controller import Controller
-from .v2_catalog import BANK_VERSION
+from .v2_catalog import BANK_VERSION, CONTRACT_VERSION, SKILL_MAP_REVISION, TIMING_POLICY_REVISION
 from .v2_common import V2Error, open_pilot_store
 from .v2_fixtures import SEQUENCES, install_fixtures
 from .v2_flow import FlowCommand, FlowService, StartPilot
@@ -62,8 +62,10 @@ class SyntheticPilot:
 
         @app.exception_handler(V2Error)
         async def domain_error(request, error):
-            return JSONResponse({"error": {"code": error.code, "message": error.message, **error.details}},
-                                status_code=error.status)
+            body = {"error": {"code": error.code, "message": error.message, **error.details}}
+            if error.details.get("reason") == "missing_anchor":
+                body.update(delayed_anchor_at=None, target_at=None, opens_at=None, closes_at=None)
+            return JSONResponse(body, status_code=error.status)
 
         @app.get("/pilot")
         def pilot_page():
@@ -73,7 +75,9 @@ class SyntheticPilot:
         def pilot_config():
             return {
                 "protocol_version": 2,
-                "contract_version": "0.2.0-rc1",
+                "contract_version": CONTRACT_VERSION,
+                "timing_policy_revision": TIMING_POLICY_REVISION,
+                "related_skill_map_revision": SKILL_MAP_REVISION,
                 "bank_version": BANK_VERSION,
                 "evidence_kind": "synthetic",
                 "sequences": [

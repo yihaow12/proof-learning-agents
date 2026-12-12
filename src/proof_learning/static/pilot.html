@@ -40,6 +40,7 @@
         <h2 id="stage"></h2>
         <a id="export" class="download" download>Download this record</a>
       </div>
+      <p id="historical" class="mode-note" hidden>This record is read-only. Its original timing rules still apply. Start a new sequence to use the current rules.</p>
       <div id="question" class="problem-card" hidden>
         <h2 id="title"></h2>
         <p id="statement" class="problem-prompt"></p>
@@ -58,9 +59,9 @@
       <section id="help-section" class="insight-card" hidden><h2>Help released</h2><ol id="help"></ol></section>
       <section id="history-section" class="insight-card" hidden><h2>Saved attempts</h2><div id="history"></div></section>
       <section id="archive-section" class="insight-card" hidden><h2>Earlier questions</h2><div id="archive"></div></section>
-      <section class="insight-card">
+      <section class="insight-card" id="continue">
         <h2>Continue this sequence</h2>
-        <p id="timing"></p>
+        <p id="timing" aria-live="polite"></p>
         <div class="controls">
           <button data-action="extra_practice">Practice another problem</button>
           <button data-action="close_initial">Finish initial practice</button>
@@ -76,6 +77,11 @@
             <option value="incomplete">Incomplete</option>
           </select><button>Close learning episode</button></div>
         </form>
+        <details id="session-controls">
+          <summary id="session-label"></summary>
+          <p id="session-note"></p>
+          <button type="button" data-action="new_session">Start a new study session</button>
+        </details>
       </section>
     </section>
   </main>

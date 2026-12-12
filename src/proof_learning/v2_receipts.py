@@ -3,7 +3,7 @@
 import json
 import sqlite3
 import time
-from datetime import timedelta
+from datetime import timedelta, timezone
 from queue import Empty, Queue
 from threading import Thread
 from typing import Annotated, Literal
@@ -15,6 +15,7 @@ from .models import ProviderError, StrictModel
 from .store import encode
 from .v2_catalog import get_revision
 from .v2_common import V2Error
+from .v2_timing import is_rc2, require_rc2
 
 RequestId = Annotated[str, Field(min_length=8, max_length=80, pattern=r"^[A-Za-z0-9_-]+$")]
 TargetId = Annotated[str, Field(min_length=1, max_length=160)]
@@ -70,12 +71,17 @@ def _load(db, session_id):
     return state
 
 
-def _event(db, state, action, payload, now):
+def _event(db, state, action, payload, now, *, receipt_snapshot=None):
     state["version"] += 1
+    refs = ("episode_id", "study_session_id", "sequence_revision_id", "timing_policy_revision")
+    payload.update({key: state[key] for key in refs if key in state})
+    event = db.execute("INSERT INTO events(session_id,version,action,payload,created_at) VALUES (?,?,?,?,?)",
+                       (state["id"], state["version"], action, encode(payload), now))
+    if receipt_snapshot is not None:
+        # The receipt itself is the cutoff. Retries and late reviews cannot advance it.
+        receipt_snapshot["evidence_as_of_event_id"] = event.lastrowid
     db.execute("UPDATE sessions SET version=?, state=? WHERE id=?",
                (state["version"], encode(state), state["id"]))
-    db.execute("INSERT INTO events(session_id,version,action,payload,created_at) VALUES (?,?,?,?,?)",
-               (state["id"], state["version"], action, encode(payload), now))
 
 
 def _lookup_task(state, task_id):
@@ -143,6 +149,7 @@ class ReceiptService:
                                   request_id=command.request_id, retryable=False, retry_action="retrieve_receipt")
                 return json.loads(row["result"])
             state = _load(db, session_id)
+            require_rc2(state)
             if state["version"] != command.version:
                 raise V2Error("version_conflict", "Refresh the record before explicitly resubmitting your draft.",
                               request_id=command.request_id, current_version=state["version"], retryable=True,
@@ -153,7 +160,7 @@ class ReceiptService:
             task = _lookup_task(state, command.task_id)
             revision = get_revision(db, task["revision_id"])
             approved = revision["approval_state"] == "approved" and task["content_hash"] == revision["content_hash"]
-            now = self.clock().isoformat()
+            now = self.clock().astimezone(timezone.utc).isoformat()
             if isinstance(command, Submit):
                 if task != state["active"] or command.revision_id != task["revision_id"]:
                     raise V2Error("target_mismatch", "The displayed revision no longer matches the active task.")
@@ -198,7 +205,8 @@ class ReceiptService:
             attempt.update(job_id=job_id, review_status=status)
             receipt = {"request_id": command.request_id, "job_id": job_id, "attempt_id": attempt["attempt_id"],
                        "accepted_version": state["version"] + 1, "accepted_at": now}
-            _event(db, state, action, {**receipt, "task_id": task["task_id"], "revision_id": task["revision_id"]}, now)
+            _event(db, state, action, {**receipt, "task_id": task["task_id"], "revision_id": task["revision_id"]},
+                   now, receipt_snapshot=attempt["help_snapshot"] if isinstance(command, Submit) else None)
             db.execute("""INSERT INTO review_jobs
                        (job_id,session_id,task_id,attempt_id,generation,request_id,status,input_snapshot_json,
                         input_hash,created_at,safe_error_code) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
@@ -232,7 +240,7 @@ class ReceiptService:
     def _claim(self):
         with self.store.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            now = self.clock()
+            now = self.clock().astimezone(timezone.utc)
             for job in db.execute("SELECT * FROM review_jobs WHERE status='running' AND lease_until<=?",
                                   (now.isoformat(),)).fetchall():
                 self._terminal(db, job, "needs_retry", now.isoformat(), "worker_interrupted")
@@ -275,7 +283,7 @@ class ReceiptService:
             job = db.execute("SELECT * FROM review_jobs WHERE job_id=?", (claim["job_id"],)).fetchone()
             if not job or job["status"] != "running" or job["claim_token"] != claim["claim_token"]:
                 return
-            now = self.clock().isoformat()
+            now = self.clock().astimezone(timezone.utc).isoformat()
             snapshot = claim["snapshot"]
             revision = get_revision(db, snapshot["revision_id"])
             if revision["approval_state"] != "approved" or revision["content_hash"] != snapshot["content_hash"]:
@@ -333,7 +341,8 @@ class ReceiptService:
             job = db.execute("SELECT * FROM review_jobs WHERE session_id=? AND job_id=?", (session_id, job_id)).fetchone()
             if not job:
                 raise V2Error("job_not_found", "Review job not found.", 404)
-            task = _lookup_task(_load(db, session_id), job["task_id"])
+            state = _load(db, session_id)
+            task = _lookup_task(state, job["task_id"])
             attempt = _attempt_by_id(task, job["attempt_id"])
             latest = attempt["reviews"][-1] if attempt["reviews"] else None
             approved = get_revision(db, task["revision_id"])["approval_state"] == "approved"
@@ -345,5 +354,5 @@ class ReceiptService:
                     "review_status": job["status"], "safe_error_code": job["safe_error_code"],
                     "original_saved": True, "latest_committed_result": latest,
                     "execution_outcome": "unknown" if job["status"] == "needs_retry" else job["status"],
-                    "retry_requires_explicit_action": approved and job["status"] == "needs_retry"
+                    "retry_requires_explicit_action": is_rc2(state) and approved and job["status"] == "needs_retry"
                         and attempt["job_id"] == job_id and attempt == task["attempts"][-1]}

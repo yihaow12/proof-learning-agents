@@ -40,9 +40,21 @@ def exercise(send):
 
     def click(selector):
         node = "document.querySelector(" + json.dumps(selector) + ")"
-        wait(f"{node} && !{node}.disabled && !{node}.hidden")
+        wait(f"{node} && !{node}.disabled && {node}.getClientRects().length")
         evaluate(f"{node}.click()")
         wait("!busy")
+
+    def submit_sample():
+        evaluate('byId("answer").value = "Synthetic proof for a timing check."')
+        click("#submit")
+        wait('state.active.attempts[0]?.review_status === "completed"')
+
+    def switch_session():
+        record, session = evaluate("[state.id, state.study_session_id]")
+        click("#session-label")
+        click('[data-action="new_session"]')
+        assert evaluate("state.id") == record
+        assert evaluate("state.study_session_id") != session
 
     def viewport(width):
         send("Emulation.setDeviceMetricsOverride", {
@@ -54,6 +66,8 @@ def exercise(send):
     viewport(1200)
     click("#start")
     wait('state?.stage === "initial" && !byId("question").hidden')
+    assert evaluate('state.timing.window === "missing_anchor" && state.study_session_id !== state.id')
+    session = evaluate("state.study_session_id")
     viewport(390)
     answer = "  Synthetic attempt.\n  "
     evaluate(f'byId("answer").value = {json.dumps(answer)}; byId("answer").dispatchEvent(new Event("input"));')
@@ -73,6 +87,7 @@ def exercise(send):
     wait('!byId("recovery").hidden')
     evaluate("location.reload()")
     wait('state?.active?.attempts.length === 1 && !byId("recovery").hidden')
+    assert evaluate("state.study_session_id") == session
     assert evaluate('byId("answer").value') == answer
     click("#confirm")
     wait('byId("recovery").hidden && state.active.attempts[0].review_status === "completed"')
@@ -85,21 +100,43 @@ def exercise(send):
         click('[data-action="extra_practice"]')
     wait('byId("status").textContent.includes("No new approved practice")')
     click('[data-action="close_initial"]')
+    assert evaluate("state.timing.immediate_same_session_time_gate && !state.timing.delayed_anchor_at")
+    assert evaluate('byId("timing").innerText.includes("immediate transfer clock started")')
     click('[data-action="assign_immediate"]')
     wait('state.stage === "immediate"')
-    evaluate('byId("outcome").value = "skipped"')
+    submit_sample()
+    assert evaluate('byId("history").innerText.includes("Time since initial practice closed")')
+    assert evaluate('byId("outcome").querySelector("[value=skipped]").disabled')
+    evaluate('byId("outcome").value = "completed"')
     click("#close-form button")
     wait('state.stage === "episode_closed" && !!state.timing.delayed_target_at')
+    assert evaluate('state.timing.window === "before_window" && !state.timing.delayed_eligible')
+    target = evaluate("state.timing.delayed_target_at")
+    switch_session()
+    assert evaluate("state.timing.delayed_target_at") == target
+    viewport(390)
     disposition, record = evaluate("""(async () => {
       const response = await fetch(byId("export").href);
       return [response.headers.get("Content-Disposition"), await response.json()];
     })()""")
-    assert "attachment" in disposition and len(record["receipts"]) == 1
+    assert "attachment" in disposition and len(record["receipts"]) == 2
+    assert record["state"]["timing"]["immediate_outcome"] == "completed"
+    assert "SYN-LC-DELAYED" not in json.dumps(record)
     evaluate('byId("sequence").selectedIndex = 1')
     click("#start")
     wait('state.sequence_id === "coprimality-divisibility"')
+    submit_sample()
+    click('[data-action="close_initial"]')
+    switch_session()
+    assert evaluate('document.querySelector("[data-action=assign_immediate]").hidden')
+    assert evaluate('state.timing.window === "missing_anchor" && !state.timing.immediate_same_session_time_gate')
+    assert evaluate('byId("timing").innerText.includes("cannot count toward immediate transfer")')
+    evaluate('byId("outcome").value = "skipped"')
+    click("#close-form button")
+    wait('state.timing.immediate_outcome === "skipped" && !!state.timing.delayed_target_at')
     evaluate('byId("record").selectedIndex = 0; byId("record").dispatchEvent(new Event("change"))')
-    wait('state.stage === "episode_closed"')
+    wait('state.stage === "episode_closed" && state.timing.immediate_outcome === "completed"')
+    viewport(1200)
     print("Pilot browser smoke passed on", evaluate("navigator.userAgent"))
 
 

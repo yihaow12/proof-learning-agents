@@ -7,8 +7,9 @@ from uuid import uuid4
 
 from .models import DomainError
 from .store import Store, encode
-from .v2_catalog import (BANK_VERSION, FIXTURE_REVIEWER, blind_packet, create_revision, get_manifest,
-                         install_catalog, private_packet, record_first_solution, release_fixture_manifest, transition)
+from .v2_catalog import (BANK_VERSION, FIXTURE_REVIEWER, RUBRIC_REVISION, blind_packet, create_revision,
+                         get_manifest, has_approval_decision, install_catalog, private_packet,
+                         record_first_solution, release_fixture_manifest, transition)
 from .v2_common import open_pilot_store
 from .v2_fixtures import install_fixtures
 
@@ -35,15 +36,21 @@ def authoring_input(db, sequence_id, revision_id, difficulty):
         if rid in checked:
             continue
         checked.add(rid)
-        row = db.execute("""SELECT origin_json, content_hash FROM item_revisions r
+        row = db.execute("""SELECT revision_id, origin_json, content_hash, intended_use,
+             approval_version, approval_state, json_extract(origin_json, '$.practice_role') AS practice_role,
+             json_extract(private_json, '$.rubric_revision') AS rubric_revision FROM item_revisions r
              WHERE revision_id=? AND family_id=? AND intended_use='practice' AND reserved_lineage=0
              AND approval_state='approved' AND NOT EXISTS (
                SELECT 1 FROM item_revisions s WHERE s.reserved_lineage=1
                AND (s.item_id=r.item_id OR s.novelty_group_id=r.novelty_group_id))""",
                          (rid, sequence_id)).fetchone()
-        if not row or json.loads(row["origin_json"]).get("evidence_kind") != "synthetic":
+        if (not row or json.loads(row["origin_json"]).get("evidence_kind") != "synthetic"
+                or row["rubric_revision"] != manifest["rubric_revision"]
+                or not has_approval_decision(db, row)):
             raise DomainError("This source is ineligible for practice authoring.", 409)
-        if rid == revision_id and row["content_hash"] != manifest["revision_hashes"][rid]:
+        role = "initial" if rid == manifest["initial"] else "supplemental"
+        if rid == revision_id and (row["content_hash"] != manifest["revision_hashes"][rid]
+                                   or row["practice_role"] != role):
             raise DomainError("The source revision no longer matches the binding.", 409)
         pending.extend(json.loads(row["origin_json"])["parent_revision_ids"])
     public = json.loads(db.execute("SELECT public_json FROM item_revisions WHERE revision_id=?",
@@ -70,7 +77,7 @@ def draft_variant(payload, variant_number):
                "hints": [{"text": "Restate the hypotheses.", "method_cue": False, "substantive_answer": False},
                          {"text": step, "method_cue": True, "substantive_answer": True},
                          {"text": solution, "method_cue": True, "substantive_answer": True}],
-               "rubric_revision": "synthetic-rubric-r1", "method_prescribed": False,
+               "rubric_revision": RUBRIC_REVISION, "method_prescribed": False,
                "rubric": {"measures_method_choice": True,
                           "criteria": [{"criterion_id": "proof", "description": "Justify the conclusion."}]}}
     return public, private
@@ -135,7 +142,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", required=True, help="Dedicated synthetic pilot database.")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("seed", help="Install the preflight bank in an empty pilot database.")
+    sub.add_parser("seed", help="Seed or upgrade the isolated synthetic pilot bank.")
     draft_cmd = sub.add_parser("draft", help="Generate a synthetic variation and submit it for review.")
     draft_cmd.add_argument("--request-id", required=True)
     draft_cmd.add_argument("--sequence", required=True, choices=DIFFICULTIES)

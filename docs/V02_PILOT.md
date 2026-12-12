@@ -1,6 +1,8 @@
 # Synthetic v0.2 integration pilot
 
-Window 03 implementation for PLA-03-20261122-01. The development base is `60db9dc90ddd4182c8ffadc2025c53c60ccc950f`. The pilot uses protocol and schema version 2, contract `0.2.0-rc1` and the Window 00 timing amendment of 2026-11-27. The versioned timing delta from Window 02 is pending. The package still includes the v0.1 workbench. [Development decision](https://github.com/yihaow12/proof-learning-agents/issues/4#issuecomment-7233193408) · [Timing amendment](https://github.com/yihaow12/proof-learning-agents/issues/3#issuecomment-7233191307)
+Window 03 · PLA-03-20261122-01 · **Pending independent reacceptance by Window 04.**
+
+This opt-in pilot implements protocol 2 and the `0.2.0-rc2` timing rules in an isolated synthetic database. The v0.1 workbench remains the default. This revision addresses [the acceptance findings](https://github.com/yihaow12/proof-learning-agents/issues/5#issuecomment-7645662760) on [703fd2e](https://github.com/yihaow12/proof-learning-agents/tree/703fd2ec5c984d929e494cb7da1cbaaf3af9cee6). The original development base is [60db9dc](https://github.com/yihaow12/proof-learning-agents/tree/60db9dc90ddd4182c8ffadc2025c53c60ccc950f). See [integration scope](https://github.com/yihaow12/proof-learning-agents/issues/4#issuecomment-7233193408) and [the timing contract](https://github.com/yihaow12/proof-learning-agents/issues/3#issuecomment-7269998474).
 
 ## Run the local pilot
 
@@ -15,20 +17,28 @@ PYTHONPATH=src python -m proof_learning
 
 Open **http://127.0.0.1:8000/pilot** and use sample answers. Keep the same database paths when restarting. The separate pilot file holds the fixture catalog, approvals, original answers and review jobs. The installer rejects an existing legacy database. With the pilot disabled, the original workbench and its routes run independently. This increment does not migrate prior learning records or enable production sequence bindings.
 
-The synthetic bank is `preflight-fixtures-0.1`. Each released fixture sequence pins an initial practice revision, two supplemental practice revisions and distinct immediate and delayed assessment revisions. Each binding carries the exact revision hashes. Review decisions identify a synthetic test double. No Window 04 item decision or real learner evidence is present.
+The synthetic bank is `preflight-fixtures-0.2`. Each released fixture sequence pins an initial practice revision, two supplemental practice revisions and distinct immediate and delayed assessment revisions. Each binding carries the exact revision hashes. Review decisions identify a synthetic test double. No Window 04 item decision or real learner evidence is present.
 
 | Sequence | Initial fixture binding | Manifest SHA-256 |
 | --- | --- | --- |
-| Common divisors and integer linear combinations | `SYN-LC-sequence-r1` | `a67942669a78dfe5cd6f564e6f9222b461b618a6c0fc3104875ddaceca6fb2c6` |
-| Coprimality and divisibility | `SYN-CD-sequence-r1` | `906d8f76b7b70e7e87b8b813ec8852498a9613b38cd5eff14cb2f7fca5cc32eb` |
+| Common divisors and integer linear combinations | `SYN-LC-rc2-r1` | `9bb55923c53f54c34dc2e00661f2827f24bb3f7dea8cef4969e2481417b2e554` |
+| Coprimality and divisibility | `SYN-CD-rc2-r1` | `f4020e6630756d00dd2c00fbecfd083c0ae686ea70c0fa41c87884ea215b9683` |
+
+These hashes apply to a fresh seed. On an existing `preflight-fixtures-0.1` database, a valid predecessor receives a new, numbered rc2 successor with the same item pins. A predecessor containing a withdrawn pin stays historical. Old manifest bytes, attempts and receipt snapshots stay in place. Historical records retain their recorded timing policy for display and export. They receive no inferred closure or rc2 credit. The v1 queue continues under its own stored rules.
+
+Release requires explicit boolean readiness, the registered sequence and family, the supported rubric, the related skill map and the two approved anchor events under `pilot-two-anchors-v2`. The writer checks every slot, immutable content hash and purpose-specific decision before insertion. A failed release leaves the previous revision in place. Assignment rechecks the stored release and exact item pins under the write lock. Withdrawal excludes the affected revision. Exhaustion cannot select a reserved slot.
 
 ## Follow a learning episode
 
 1. Start a sequence, submit a sample proof, then inspect the saved original while its review is pending. The offline dispatcher records a demo result with `proof_validity=not_reviewed`. The HTTP integration tests inject canned gap and valid judgments to exercise repairs and interpretation.
 2. Request a hint or solution explicitly. Each release records its text and exposure annotations. Submit a repair to create another attempt. A retry for a failed review keeps the same original and attempt ID.
 3. Request extra practice during the initial phase. The selector rechecks the bound revision, hash, approval, purpose and prior exposure under the assignment lock. Once the approved pool is spent, it returns `no_eligible_practice`. The student button runs from local records.
-4. Close the initial phase, then request immediate transfer in the same session. Explicitly close the episode after immediate feedback, repair, or an explicit skip/incomplete outcome. Episode closure starts the delayed clock. Day 5 and day 9 are inclusive, and day 7 is the target. Later related help is recorded separately. Tests advance a server-side fixture clock. The student API accepts no clock override.
-5. Export the learner record to inspect the displayed revisions, original answers, assistance, saved receipts and public judgments. Unassigned assessments, unreleased hints, grader inputs and authoring traces have no learner export path.
+4. Close the initial phase. The `initial_phase_closed` event opens immediate transfer in that logical study session. Crossing midnight and reloading the record preserve it. Starting a new study session explicitly ends that opportunity. The original immediate receipt captures elapsed seconds from this first event.
+5. Close the episode explicitly. Record completion after a submission, a skip or an incomplete stop. The closure records the actor, outcome and referenced events. A pending immediate review allows an explicit incomplete stop. A later callback cannot change the disposition. Until `episode_closed`, the delayed status is `missing_anchor` with null bounds.
+6. Request the delayed retest from 432000 through 777600 seconds after episode closure, inclusive. The target is 604800 seconds. Assignment and receipt each use elapsed UTC time. A late answer is retained and excluded from measurement. The tests use a server clock. Learners cannot set the time.
+7. Export the learner record to inspect the displayed revisions, original answers, assistance, saved receipts and public judgments. Unassigned assessments, unreleased hints, grader inputs and authoring traces have no learner export path.
+
+Related releases after episode closure through receipt count as intervening help. The committed event ID breaks timestamp ties. A known earlier release still contributes its timestamp and elapsed seconds. Without intervening help the flag is `no` only for complete local coverage and `unknown` for partial or unknown coverage. External help stays separate. Receiving feedback, replaying a command and changing sessions cannot reset the anchors.
 
 ## Reproduce authoring and review
 
@@ -49,9 +59,22 @@ To add an approved supplemental revision to a future synthetic episode, set `RID
 
 ```bash
 python -m proof_learning.v2_authoring --db "$PROOF_V2_DB" bind-extra \
-  --sequence common-divisors-linear-combinations --base-revision SYN-LC-sequence-r1 \
+  --sequence common-divisors-linear-combinations --base-revision SYN-LC-rc2-r1 \
   --revision "$RID" --hash "$HASH"
 ```
+
+## Check a restricted binding offline
+
+Keep the review packet and any runtime candidate outside the repository. Supply SHA-256 pins obtained independently of the input files. Use the original formal signoff, both registers and all supporting files with their original names. The CLI reads files and emits an aggregate JSON result. It has no application database, publication or activation path.
+
+```bash
+PYTHONPATH=src python -m proof_learning.v2_binding_check \
+  --evidence-dir "$PRIVATE_DIR" --signoff-sha256 "$TRUSTED_SIGNOFF_SHA256"
+```
+
+With only source evidence, expect a blocked result and exit 1 even when all source decisions verify. To check an inactive candidate, append `--manifest "$INACTIVE_BUNDLE" --manifest-sha256 "$INDEPENDENT_MANIFEST_SHA256"`. See [the checker](../src/proof_learning/v2_binding_check.py) and [its entirely synthetic example](../tests/test_v2_binding_check.py) for the separate offline input format. Each sequence specifies exact slot revisions with per-revision rubric and content hash maps. The mixed rubric map is local to the checker and does not change the learner API.
+
+The checker compares review decisions, source sections, display text, item identities, hashes, rubric and hint metadata, declared ancestry and reserved isolation. Exit 0 means an internally consistent **inactive** candidate. The operator still needs independent review of rendered labels, instructional meaning, true lineage, individual exposure and prerequisites. No real bank is available to students.
 
 ## Reproduce integration checks
 
@@ -63,28 +86,59 @@ PYTHONPATH=src python -m unittest -v tests.test_v2_crash
 
 The first command includes the focused suites, which can also be run individually. The HTTP journeys assert first answers, distinct repairs, each exact assigned revision, exhausted pools, separate clocks, related help and historical export for both families. The evidence cutoff is the local synthetic database. Canned reviews exercise state transitions and give no estimate of mathematical accuracy.
 
+For a separate comparison with the original Window 02 package, set `RC2` to the unpacked directory containing `timing_reference.py`. The comparison checks the reference file digest and uses the original committed event ordering with synthetic study sessions.
+
+```bash
+(cd "$RC2" && python3 -m unittest -v validate_contract test_timing)
+PYTHONPATH=.:src python3 -B scripts/compare_rc2_timing.py "$RC2/timing_reference.py"
+```
+
+For Window 04's original probe, set `CHECKS` to the directory containing `probe.py` and `additional.py` from `PLA-04_PR6_Synthetic_Checks.zip`. Run from the repository root.
+
+```bash
+PYTHONPATH=.:src python3 "$CHECKS/additional.py"
+```
+
+The original program runs `probe.py` first. It then tries to publish a disabled clone without catching the rejection. Expect a nonzero exit there on the corrected path. To continue the remaining cases, in a disposable copy of `additional.py` replace only the indented call to `release_fixture_manifest(db,m)` with this check, keeping the surrounding transaction.
+
+```python
+    from proof_learning.models import DomainError
+    try:
+        release_fixture_manifest(db, m)
+    except DomainError as exc:
+        assert exc.status == 409
+        assert not db.execute(
+            "SELECT 1 FROM sequence_revisions WHERE sequence_revision_id='test-disabled'"
+        ).fetchone()
+    else:
+        raise AssertionError("Disabled clone released")
+```
+
+The unmodified T10 probe compares the full live timing object across seven days. Expect `True False` because the receipt remains frozen while `window` advances. The regression test compares both anchor IDs, timestamps and all window endpoints explicitly. The 12-day controller restart retains the logical session. Use `new_session` to test a real session change.
+
 ## API and recovery
 
 Create a record with `POST /api/v2/sessions` and a sequence ID from `GET /api/v2/config`. Every subsequent command goes to `POST /api/v2/sessions/{id}/commands` with `protocol_version=2`, a unique request ID and the observed record version. Submit also needs the displayed task ID, revision ID and exact answer. A committed submission returns HTTP 202, the original receipt and a status URL. On uncertain delivery, replay the identical body or read `/api/v2/sessions/{id}/receipts/{request_id}`. A conflicting body or stale version returns HTTP 409.
 
+Send `episode_id`, `sequence_revision_id` and `study_session_id` from the current state on `close_initial`, `assign_immediate`, `new_session` and `close_episode`. The close commands also accept the contract's `sequence_revision` spelling. Only that form can omit the study session, which the server obtains from the versioned record. The first closure also accepts `close_initial_phase`. The second requires `immediate_outcome` of `completed`, `skipped` or `incomplete`. Optional immediate evidence IDs must match the server's committed references. An explicit `new_session` rotates the study session within the durable record. A reload alone does not signal that transition.
+
 The worker claims a job in SQLite, releases the write lock, grades the saved snapshot and commits the result with a fencing token. Unclaimed jobs can resume after startup. A running job whose lease expires needs explicit retry because its execution outcome is unknown. The receipt remains available across retries. GET and export are available while work is pending. A withdrawn revision stays attached to its historical display, with a measurement exclusion.
+
+## Window 03 verification for the rc2 revision
+
+Linux, Python 3.12.16, SQLite 3.53.1 and FastAPI 0.141.1. All application writes used disposable synthetic databases. No provider calls were made.
+
+| Check | Observed result |
+| --- | --- |
+| Full discovery | 116/116 passed, including the existing HTTP journeys, concurrency and four process-interruption cases. Starlette emitted a TestClient deprecation warning. |
+| S1 | All ten faulty releases and six control mutations returned 409. The disabled clone created no row. A new assignment used the prior valid revision. An invalid stored release could not start a record. |
+| T01–T10 | 20 timing tests passed. The cross-midnight receipt measured 300 seconds. Pre-closure help alone produced no intervening assistance under complete coverage and unknown under partial coverage. A one-microsecond overrun remained excluded. |
+| Independent inputs | 33/33 Window 02 reference tests passed. All 192 application snapshots matched the reference over 96 scenarios. Window 04's original probe stopped at the expected refusal. The copy with that single exception handled completed the remaining cases. |
+| Catalog and binding | The synthetic draft, blind review, decision and binding CLI completed. Upgrading a 703fd2e synthetic database preserved both original manifest hashes. Nine offline binding tests passed. The restricted source check verified ten approved decisions and blocked on `missing_candidate_manifest`. Production activation remains disabled. |
+| Browser | Local Uvicorn demo with Qt WebEngine 5.15.2 / Chromium 83 at 390 and 1200 CSS pixels. Response-loss recovery, single-attempt replay, practice exhaustion, immediate and delayed clocks, session changes, read-only history and the export response passed. |
+
+The native Playwright launch lacked a Chromium executable. On a machine with Playwright and Chromium, run `PYTHONPATH=src python scripts/pilot_browser_smoke.py`. The browser run above used the same page assertions through the Chromium DevTools Protocol. Native download dialogs and independent visual acceptance remain unverified.
 
 ## Acceptance scope
 
-This branch is for independent review. Production content requires a Window 01 revision manifest with exact purposes and hashes and attributable Window 04 approval decisions. Live grading, the held-out reviewer evaluation, production migration, deployment and learner outcomes require separate evidence.
-
-## Window 03 verification on the candidate tree
-
-The local run used Linux, Python 3.12.14, SQLite 3.53.1, FastAPI 0.141.1, temporary files and synthetic data. All **78** discovered tests passed (46 inherited and 32 pilot tests). Starlette printed a TestClient deprecation warning. No model service was contacted.
-
-| Preflight scope | Executed checks |
-| --- | --- |
-| C01–C03 | Both HTTP journeys ran initial gap, hint-assisted repair, two supplemental assignments, explicit exhaustion, immediate transfer and delayed retest. Draft, rejected, withdrawn and unapproved corrected revisions were excluded. |
-| C04–C05 | Tests inspected the actual drafting input and transitive lineage. The CLI completed draft, blind solution, private packet, decision and binding to a new immutable sequence revision. Historical display and original answer survived withdrawal. |
-| C06–C08 | Tests sent concurrent HTTP requests and competing worker claims. Four subprocess cases used SIGKILL before/after the receipt commit, inside the claimed review and after the result commit. An expired run stayed pending explicit retry, one attempt held the final review, and late results were fenced. |
-| C09–C11 | Tests separated H3 disclosure, prompt-prescribed methods, proof validity and related help. Separate closures fell on different dates. Cases covered missing anchors, both inclusive boundaries and an answer submitted outside the window. Learner views, grader inputs and exports were checked for hidden fixture text. |
-| C12 | The original 16-case evaluation file matched the base. Live and held-out evaluation were unrun. Error and abstention rates have no measured denominator on this candidate. |
-
-A real local Uvicorn process returned HTTP 202, processed the receipt with the demo worker and exported the exact original answer. Browser assertions ran in Qt WebEngine 5.15.2 (Chromium 83) at viewport widths of 1200 and 390 CSS pixels. They covered loss of the submit response after commit, reload, exact replay, one recorded answer, practice exhaustion, transfer, episode closure, record switching and the export response. The native OS download dialog and visual acceptance remain untested. On a machine with Playwright and its Chromium binary, run `PYTHONPATH=src python scripts/pilot_browser_smoke.py` for the same page assertions. The native Playwright launcher was unavailable in the local run.
-
-Evidence-linked notes, optional self-ratings and the bounded selector comparison are subsequent increments in Issue #4. This core candidate keeps a separate fixed SHA for independent review.
+Window 04 owns independent acceptance and Window 00 owns release disposition. The synthetic tests cannot establish mathematical accuracy, unseen status for a real learner or a learning effect. Live grading, held-out reviewer scoring, production migration and deployment require separate evidence. Evidence-linked notes, optional self-ratings and the bounded selector comparison remain separate increments in Issue #4.

@@ -2,12 +2,11 @@
 
 import hashlib
 
-from .v2_catalog import (BANK_VERSION, FIXTURE_REVIEWER, create_revision, get_revision,
-                         install_catalog, private_packet, record_first_solution,
-                         release_fixture_manifest, transition)
+from .v2_catalog import (FIXTURE_REVIEWER, LEGACY_BANK_VERSION, RELEASE_POLICY, RUBRIC_REVISION,
+                         SEQUENCES, SKILL_MAP_REVISION, create_revision, get_revision, install_catalog,
+                         private_packet, record_first_solution, release_fixture_manifest, transition,
+                         upgrade_fixture_manifest)
 
-
-SEQUENCES = {"LC": "common-divisors-linear-combinations", "CD": "coprimality-divisibility"}
 
 # These short, synthetic problems exercise content transport. No suitability or
 # mathematical approval by a project reviewer is represented.
@@ -48,7 +47,7 @@ def bundle(group, name, *, revision_no=1, example=None, **overrides):
     hints = [{"text": f"Hint {i} ({marker}). {s}", "method_cue": i > 1, "substantive_answer": i == 3}
              for i, s in enumerate(("State the goal in your own words.", "Use the definition of divisibility.",
                                     solution), 1)]
-    private = {"rubric_revision": "synthetic-rubric-r1", "reference_proof": f"Solution {marker}. {solution}",
+    private = {"rubric_revision": RUBRIC_REVISION, "reference_proof": f"Solution {marker}. {solution}",
                "alternatives": ["Any complete argument establishing the same conclusion."],
                "hints": hints, "method_prescribed": group == "CD" and slot == "INITIAL",
                "rubric": {"measures_method_choice": True,
@@ -58,7 +57,7 @@ def bundle(group, name, *, revision_no=1, example=None, **overrides):
                 family_id=SEQUENCES[group], novelty_group_id=f"syn-{group}-{name}",
                 intended_use=use, practice_role=role,
                 origin={"kind": "project_authored", "evidence_kind": "synthetic",
-                        "source": BANK_VERSION, "parent_revision_ids": []},
+                        "source": LEGACY_BANK_VERSION, "parent_revision_ids": []},
                 public_content={"title": f"Synthetic exercise {marker}", "prompt": f"[Q-{marker}] {prompt}",
                                 "conventions": "All variables are integers unless specified otherwise.",
                                 "source": "Synthetic integration fixture"},
@@ -91,8 +90,9 @@ def install_fixtures(store):
     install_catalog(store)
     with store.connect() as db:
         db.execute("BEGIN IMMEDIATE")
-        if db.execute("SELECT 1 FROM sequence_revisions WHERE sequence_revision_id=?",
-                      ("SYN-LC-sequence-r1",)).fetchone():
+        if db.execute("SELECT 1 FROM sequence_revisions LIMIT 1").fetchone():
+            for group in SEQUENCES:
+                upgrade_fixture_manifest(db, group)
             return
         if db.execute("SELECT 1 FROM item_revisions LIMIT 1").fetchone():
             raise ValueError("Install these fixtures in an empty pilot bank.")
@@ -122,10 +122,9 @@ def install_fixtures(store):
                     options["family_id"] = "synthetic-unrelated-family"
                 seed_decision(db, create_revision(db, **options), state)
             release_fixture_manifest(db, {
-                "sequence_id": family_id, "sequence_revision_id": f"SYN-{group}-sequence-r1",
+                "sequence_id": family_id, "sequence_revision_id": f"SYN-{group}-rc2-r1",
                 "revision_no": 1, "family_id": family_id, "initial": ids["INITIAL"],
                 "supplemental": [ids["EXTRA-A"], ids["EXTRA-B"]],
                 "immediate": ids["IMMEDIATE"], "delayed": ids["DELAYED"], "revision_hashes": hashes,
-                "evidence_kind": "synthetic", "bank_version": BANK_VERSION,
-                "related_skill_map_revision": "synthetic-family-map-r1", "rubric_revision": "synthetic-rubric-r1",
-                "timing_policy_revision": "window-00-20261127-two-events"})
+                "evidence_kind": "synthetic", **RELEASE_POLICY,
+                "related_skill_map_revision": SKILL_MAP_REVISION, "rubric_revision": RUBRIC_REVISION})

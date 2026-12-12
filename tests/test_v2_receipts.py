@@ -13,7 +13,7 @@ from proof_learning.agents import Team
 from proof_learning.controller import Controller
 from proof_learning.models import ProviderError
 from proof_learning.store import encode
-from proof_learning.v2_catalog import create_revision, transition
+from proof_learning.v2_catalog import CONTRACT_VERSION, TIMING_POLICY_REVISION, create_revision, transition
 from proof_learning.v2_common import V2Error, open_pilot_store
 from proof_learning.v2_receipts import ReceiptService, RetryReview, Submit
 
@@ -75,7 +75,9 @@ class ReceiptTests(unittest.TestCase):
                                                               "measures_method_choice": True}})
             # The approval workflow is exercised by the catalog tests.
             db.execute("UPDATE item_revisions SET approval_state='approved' WHERE revision_id=?", (rev["revision_id"],))
-            state = dict(protocol_version=2, id="sid", version=0, archive=[], scope=[], active=dict(
+            state = dict(protocol_version=2, contract_version=CONTRACT_VERSION, timing_policy_revision=TIMING_POLICY_REVISION,
+                         episode_id="episode", study_session_id="study", sequence_revision_id="sequence@1",
+                         id="sid", version=0, archive=[], scope=[], active=dict(
                 task_id="tid", revision_id=rev["revision_id"], content_hash=rev["content_hash"],
                 display_snapshot=rev["public_content"], attempts=[]))
             db.execute("INSERT INTO sessions VALUES ('sid',0,?)", (encode(state),))
@@ -135,6 +137,34 @@ class ReceiptTests(unittest.TestCase):
         self.assertEqual(self.service.status("sid", retry["job_id"])["review_status"], "completed")
         self.assertEqual(self.grader.calls[0]["student_proof"], self.command.answer)
         self.assertNotIn("HIDDEN", json.dumps(self.grader.calls))
+
+    def test_receipt_cutoff_survives_recheck_and_historical_replay(self):
+        accepted = self.submit()
+        original = accepted["state"]["active"]["attempts"][0]["help_snapshot"]
+        self.assertTrue(self.service.run_next())
+        self.retry(accepted["receipt"], "recheck")
+        self.assertTrue(self.service.run_next())
+        with self.store.connect() as db:
+            events = db.execute("SELECT * FROM events WHERE session_id='sid' ORDER BY id").fetchall()
+            self.assertEqual([row["action"] for row in events],
+                             ["submission_received", "review_completed", "review_requested", "review_completed"])
+            self.assertEqual(original["evidence_as_of_event_id"], events[0]["id"])
+            for row in events:
+                refs = json.loads(row["payload"])
+                self.assertEqual(refs["episode_id"], "episode")
+                self.assertEqual(refs["study_session_id"], "study")
+                self.assertEqual(refs["sequence_revision_id"], "sequence@1")
+                self.assertEqual(refs["timing_policy_revision"], TIMING_POLICY_REVISION)
+            state = self.store.get("sid")
+            self.assertEqual(state["active"]["attempts"][0]["help_snapshot"], original)
+            state.update(contract_version="0.2.0-rc1", timing_policy_revision="synthetic-single-anchor")
+            db.execute("UPDATE sessions SET state=? WHERE id='sid'", (encode(state),))
+        self.assertEqual(self.submit(), accepted)
+        with self.assertRaises(V2Error) as error:
+            self.service.execute("sid", self.command.model_copy(update={
+                "request_id": "request_new", "version": state["version"]}))
+        self.assertEqual(error.exception.code, "historical_record")
+        self.assertEqual(self.store.get("sid"), state)
 
     def test_invalid_observation_and_provider_errors_do_not_become_verdicts(self):
         receipt = self.submit()["receipt"]

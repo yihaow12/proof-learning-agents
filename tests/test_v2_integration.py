@@ -19,6 +19,7 @@ from proof_learning.controller import Controller
 from proof_learning.store import Store
 from proof_learning.v2_catalog import get_revision, transition
 from tests.helpers import Clock
+from tests.test_v2_flow import command_body
 
 SEQUENCES = {
     "LC": "common-divisors-linear-combinations",
@@ -84,8 +85,7 @@ class Journey:
         return self.state
 
     def body(self, action, **fields):
-        return {"protocol_version": 2, "request_id": uuid4().hex,
-                "version": self.state["version"], "action": action, **fields}
+        return command_body(self.state, action, **fields)
 
     def target(self):
         return {key: self.state["active"][key] for key in ("task_id", "revision_id")}
@@ -121,6 +121,41 @@ class PilotIntegrationTests(unittest.TestCase):
         self.clock = Clock()
         self.grader = FixtureGrader()
         self.app = make_app(self.tmp.name, self.clock, self.grader)
+
+    def test_rc2_config_closure_targets_and_missing_anchor_response(self):
+        pilot = Journey(self, self.app, "LC")
+        config = pilot.client.get("/api/v2/config").json()
+        for key, value in (("contract_version", "0.2.0-rc2"), ("timing_policy_revision", "pilot-two-anchors-v2"),
+                           ("bank_version", "preflight-fixtures-0.2"), ("evidence_kind", "synthetic")):
+            self.assertEqual(config[key], value)
+            self.assertEqual(pilot.state[key], value)
+        pilot.submit(REPAIR, "valid")
+        for key in ("episode_id", "sequence_revision_id", "study_session_id"):
+            response = pilot.send("close_initial", **{key: "wrong-target"})
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(response.json()["error"]["code"], "target_mismatch")
+        # The rc2 contract also allows the sequence_revision spelling on close requests.
+        pins = {"episode_id": pilot.state["episode_id"], "sequence_revision": pilot.state["sequence_revision_id"]}
+        pilot.act("close_initial_phase", **pins)
+        immediate = pilot.act("assign_immediate")["active"]
+        pilot.submit(GAP, "gap")
+        missing = pilot.send("assign_delayed")
+        self.assertEqual(missing.status_code, 409)
+        self.assertEqual(missing.json()["error"]["code"], "assessment_not_due")
+        self.assertEqual(missing.json()["error"]["reason"], "missing_anchor")
+        for key in ("delayed_anchor_at", "opens_at", "target_at", "closes_at"):
+            self.assertIsNone(missing.json()[key])
+        events = pilot.client.get(pilot.url + "/export").json()["events"]
+        evidence = [e["event_id"] for e in events if e.get("task_id") == immediate["task_id"]
+                    and e["action"] in ("submission_received", "review_completed")]
+        self.assertEqual(len(evidence), 2)
+        close = pilot.body("close_episode", immediate_outcome="completed", **pins)
+        del close["sequence_revision_id"], close["study_session_id"]
+        url = pilot.url + "/commands"
+        self.assertEqual(pilot.client.post(url, json={**close, "immediate_evidence_event_ids": []}).status_code, 409)
+        response = pilot.client.post(url, json={**close, "immediate_evidence_event_ids": evidence})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["timing"]["immediate_proof_validity"], "gap")
 
     def test_two_complete_sequences_preserve_first_answer_and_both_clocks(self):
         for group in SEQUENCES:

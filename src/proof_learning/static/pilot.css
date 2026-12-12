@@ -27,6 +27,9 @@
 #question { padding: 24px; }
 #question p:last-child, #timing:empty { margin: 0; }
 #answer-form .controls, #close-form { margin-top: 12px; }
+#session-controls { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; }
+#session-controls summary { cursor: pointer; color: var(--green); font-weight: 600; }
+#session-controls p { margin: 8px 0; }
 #status { color: var(--green); }
 #status.error { color: #8a3c27; }
 #status:empty { display: none; }

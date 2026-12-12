@@ -116,6 +116,7 @@ class CatalogTests(unittest.TestCase):
             seed_decision(db, source, "approved")
             manifest = get_manifest(db, self.family)
             manifest.update(revision_no=2, sequence_revision_id="SYN-LC-sequence-r2")
+            del manifest["revision_hashes"][manifest["supplemental"][0]]
             manifest["supplemental"][0] = source["revision_id"]
             manifest["revision_hashes"][source["revision_id"]] = source["content_hash"]
             release_fixture_manifest(db, manifest)
@@ -171,7 +172,7 @@ class CatalogTests(unittest.TestCase):
     def test_new_episode_consumes_the_newly_reviewed_bound_revision(self):
         rid = draft(self.store, "append-reviewed", self.family, "SYN-LC-INITIAL-r1",
                     DIFFICULTIES[self.family])["revision_id"]
-        base_id = "SYN-LC-sequence-r1"
+        base_id = "SYN-LC-rc2-r1"
         with self.store.connect() as db:
             r = get_revision(db, rid)
         for invalid in ("SYN-LC-REJECTED-r1", "SYN-CD-EXTRA-A-r1", "SYN-LC-IMMEDIATE-r1", rid):

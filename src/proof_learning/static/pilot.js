@@ -78,7 +78,7 @@ function setControls() {
   if (!state) return;
   const pending = read(pendingKey(state.id), null);
   const locked = busy || !!pending;
-  const allowed = state.allowed_actions;
+  const allowed = state.read_only ? [] : state.allowed_actions;
   const reviewing = !!pendingAttempt();
   byId("recovery").hidden = !pending;
   byId("confirm").disabled = busy;
@@ -90,6 +90,11 @@ function setControls() {
   });
   byId("close-form").hidden = !allowed.includes("close_episode");
   byId("close-form").querySelector("button").disabled = locked;
+  const outcomes = state.allowed_immediate_outcomes || [];
+  for (const option of byId("outcome").options) {
+    option.disabled = !!option.value && !outcomes.includes(option.value);
+  }
+  if (!outcomes.includes(byId("outcome").value)) byId("outcome").value = "";
   document.querySelectorAll("#history button, #archive button").forEach(button => { button.disabled = locked || reviewing; });
 }
 function pendingAttempt() {
@@ -115,7 +120,18 @@ function showHistory(area, task) {
     if (attempt.help_snapshot?.measurement_eligibility?.length) {
       entry.append(element("p", "Evidence · " + attempt.help_snapshot.measurement_eligibility.map(value => value.replace(/_/g, " ")).join(", "), "small muted"));
     }
-    if (attempt.review_status === "needs_retry" && index === task.attempts.length - 1 && !task.measurement_exclusions.length) {
+    const evidence = attempt.help_snapshot;
+    if (!state.read_only && Number.isFinite(evidence?.immediate_elapsed_seconds)) {
+      entry.append(element("p", "Time since initial practice closed · " + evidence.immediate_elapsed_seconds + " s", "small"));
+    }
+    if (Number.isFinite(evidence?.actual_delay_seconds)) {
+      const label = state.read_only ? "Recorded delay" : "Time since episode closure";
+      entry.append(element("p", label + " · " + evidence.actual_delay_seconds + " s", "small"));
+      if (!state.read_only) {
+        entry.append(element("p", "Related help between closure and submission · " + evidence.related_assistance, "small"));
+      }
+    }
+    if (!state.read_only && attempt.review_status === "needs_retry" && index === task.attempts.length - 1 && !task.measurement_exclusions.length) {
       const retry = element("button", "Retry review of this saved answer");
       retry.addEventListener("click", () => send("retry_review", {
         task_id: task.task_id, attempt_id: attempt.attempt_id, job_id: attempt.job_id
@@ -125,16 +141,49 @@ function showHistory(area, task) {
     area.append(entry);
   }
 }
+function showTiming(data) {
+  const when = data.timing;
+  const local = value => new Date(value).toLocaleString();
+  let message;
+  if (when.delayed_target_at) {
+    const windowLabel = {
+      before_window: "The retest window has not opened yet.",
+      in_window: "The retest window is open.",
+      after_window: "The retest window has ended."
+    };
+    message = "Immediate transfer · " + when.immediate_outcome + ". " + windowLabel[when.window] +
+      " Target · " + local(when.delayed_target_at) + ". Window · " +
+      local(when.delayed_opens_at) + " to " + local(when.delayed_closes_at) + ".";
+  } else if (when.immediate_anchor_at) {
+    message = when.immediate_same_session_time_gate
+      ? "The immediate transfer clock started at " + local(when.immediate_anchor_at) + ". Stay in this study session."
+      : "This session cannot count toward immediate transfer. You can still close the learning episode.";
+    message += " The retest clock starts only when you close the episode.";
+  } else {
+    message = "Finish initial practice to start the immediate transfer clock. Complete the transfer in the same study session.";
+  }
+  byId("timing").textContent = message;
+  byId("session-label").textContent = "Study session " + data.study_session_id.slice(-8) + " · Change session";
+  byId("session-note").textContent = when.immediate_same_session_time_gate
+    ? "Switching now ends immediate transfer eligibility. Your saved work stays in this record."
+    : "Reloading resumes this session. Switching keeps your saved work and any existing retest dates.";
+}
 function render(data) {
   const oldTask = state?.active?.task_id;
+  if (data.id !== state?.id || data.study_session_id !== state?.study_session_id) {
+    byId("session-controls").open = false;
+    byId("outcome").value = "";
+  }
   state = data;
   rememberRecord(data.id);
   byId("work").hidden = false;
   byId("stage").textContent = phaseLabels[data.stage] || "Practice sequence";
   byId("export").href = recordPath(data.id) + "/export";
+  byId("historical").hidden = !data.read_only;
+  byId("continue").hidden = data.read_only;
   const task = data.active;
   byId("question").hidden = !task;
-  byId("answer-form").hidden = !task;
+  byId("answer-form").hidden = !task || data.read_only;
   byId("help").textContent = "";
   if (task) {
     const snapshot = task.display_snapshot;
@@ -163,18 +212,13 @@ function render(data) {
     archive.append(detail);
   }
   byId("archive-section").hidden = !data.archive.length;
-  const when = data.timing;
-  byId("timing").textContent = when.delayed_target_at
-    ? "Delayed retest target · " + new Date(when.delayed_target_at).toLocaleString() +
-      ". Window opens " + new Date(when.delayed_opens_at).toLocaleString() +
-      " and closes " + new Date(when.delayed_closes_at).toLocaleString() + "."
-    : "Closing the learning episode starts the seven-day retest clock.";
+  if (!data.read_only) showTiming(data);
   setControls();
   schedulePoll();
 }
 function schedulePoll(delay = 850) {
   clearTimeout(pollTimer);
-  if (!state || busy) return;
+  if (!state || busy || state.read_only) return;
   const pendingJob = pendingAttempt();
   if (!pendingJob) return;
   const view = viewGeneration;
@@ -243,15 +287,21 @@ async function transmit(id, body) {
   forget(key);
   // An idempotent replay returns the original version. Always fetch the current record.
   const saved = result.state || result;
-  if (saved.id === id && saved.version >= state.version) render(saved);
+  if (saved.id === id && saved.version >= state.version && saved.study_session_id) render(saved);
   render(await api(recordPath(id)));
   if (body.action === "submit") say("Answer saved. Its review status appears under Saved attempts.");
+  if (body.action === "new_session") say("New study session started. Your earlier work is still available.");
 }
 function send(action, fields = {}) {
-  if (!state || read(pendingKey(state.id), null)) return;
+  if (!state || state.read_only || read(pendingKey(state.id), null)) return;
   return withBusy(async () => {
     const id = state.id;
     const command = {protocol_version: 2, request_id: Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join(""), version: state.version, action, ...fields};
+    if (["close_initial", "assign_immediate", "close_episode", "new_session"].includes(action)) {
+      command.episode_id = state.episode_id;
+      command.sequence_revision_id = state.sequence_revision_id;
+      command.study_session_id = state.study_session_id;
+    }
     write(pendingKey(id), command);
     await transmit(id, command);
   });
