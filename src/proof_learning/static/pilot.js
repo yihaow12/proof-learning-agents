@@ -4,6 +4,8 @@ const base = "/api/v2/sessions";
 const recordPath = id => base + "/" + encodeURIComponent(id);
 const draftKey = (id, task) => "draft/" + id + "/" + task;
 const pendingKey = id => "pending/" + id;
+const startKey = sequence => "start/" + sequence;
+const requestId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
 const phaseLabels = {
   initial: "Initial practice", initial_closed: "Initial practice finished",
   immediate: "Immediate transfer", episode_closed: "Learning episode closed",
@@ -73,7 +75,12 @@ function rememberRecord(id) {
   byId("records").hidden = false;
 }
 function setControls() {
-  byId("start").disabled = busy || !byId("sequence").options.length;
+  const sequence = byId("sequence");
+  const recovering = !!read(startKey(sequence.value), null);
+  sequence.disabled = busy;
+  byId("start").disabled = busy || !sequence.options.length;
+  byId("start").textContent = recovering ? "Recover sequence" : "Start sequence";
+  byId("start-note").hidden = !recovering;
   byId("record").disabled = busy;
   if (!state) return;
   const pending = read(pendingKey(state.id), null);
@@ -84,8 +91,9 @@ function setControls() {
   byId("confirm").disabled = busy;
   byId("submit").disabled = locked || reviewing || !allowed.includes("submit");
   byId("answer").readOnly = !!pending;
+  byId("session-controls").hidden = !!pending || reviewing || !allowed.includes("new_session");
   document.querySelectorAll("[data-action]").forEach(button => {
-    button.hidden = !allowed.includes(button.dataset.action);
+    button.hidden = !allowed.includes(button.dataset.action) || (button.dataset.action === "new_session" && reviewing);
     button.disabled = locked;
   });
   byId("close-form").hidden = !allowed.includes("close_episode");
@@ -255,6 +263,10 @@ async function withBusy(operation) {
   } finally {
     busy = false;
     setControls();
+    if (!byId("recovery").hidden) {
+      byId("confirm").focus({preventScroll: true});
+      byId("recovery").scrollIntoView({block: "nearest"});
+    }
     schedulePoll();
   }
 }
@@ -296,7 +308,7 @@ function send(action, fields = {}) {
   if (!state || state.read_only || read(pendingKey(state.id), null)) return;
   return withBusy(async () => {
     const id = state.id;
-    const command = {protocol_version: 2, request_id: Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join(""), version: state.version, action, ...fields};
+    const command = {protocol_version: 2, request_id: requestId(), version: state.version, action, ...fields};
     if (["close_initial", "assign_immediate", "close_episode", "new_session"].includes(action)) {
       command.episode_id = state.episode_id;
       command.sequence_revision_id = state.sequence_revision_id;
@@ -306,9 +318,34 @@ function send(action, fields = {}) {
     await transmit(id, command);
   });
 }
+async function startSequence() {
+  const sequence = byId("sequence").value;
+  const key = startKey(sequence);
+  const body = read(key, null) || {sequence_id: sequence, request_id: requestId()};
+  // Keep this exact request until the assigned record is reachable and saved locally.
+  write(key, body);
+  let created;
+  try {
+    created = await api(base, body);
+  } catch (error) {
+    if (error.status === 409 || error.status === 422) {
+      if (read(key, null)?.request_id === body.request_id) forget(key);
+      throw error;
+    }
+    return say("Could not confirm the start request. Choose Recover sequence to try again.", true);
+  }
+  if (!created.id || created.sequence_id !== sequence) throw new Error("Could not verify this sequence.");
+  // An exact replay can return version zero after the learner has made progress.
+  render(await api(recordPath(created.id)));
+  if (read(key, null)?.request_id === body.request_id) forget(key);
+}
+byId("sequence").addEventListener("change", () => {
+  say();
+  setControls();
+});
 byId("start-form").addEventListener("submit", event => {
   event.preventDefault();
-  withBusy(async () => render(await api(base, {sequence_id: byId("sequence").value})));
+  withBusy(startSequence);
 });
 byId("record").addEventListener("change", event => {
   const id = event.target.value;
@@ -345,6 +382,8 @@ withBusy(async () => {
     option.value = sequence.id;
     byId("sequence").append(option);
   }
+  const pendingStart = config.sequences.find(sequence => read(startKey(sequence.id), null));
+  if (pendingStart) byId("sequence").value = pendingStart.id;
   const current = read("current", null);
   if (current) render(await api(recordPath(current)));
 });

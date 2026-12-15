@@ -2,6 +2,14 @@
 -- Existing sessions, commands and events tables must already exist.
 PRAGMA foreign_keys = ON;
 
+-- Creation retries cannot use commands, which already requires a session ID.
+CREATE TABLE IF NOT EXISTS pilot_starts (
+    request_id TEXT PRIMARY KEY NOT NULL,
+    fingerprint TEXT NOT NULL,
+    session_id TEXT NOT NULL UNIQUE REFERENCES sessions(id),
+    result TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS item_revisions (
     revision_id TEXT PRIMARY KEY,
     item_id TEXT NOT NULL,

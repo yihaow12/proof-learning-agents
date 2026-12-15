@@ -9,7 +9,8 @@ from pydantic import Field, StrictInt, model_validator
 from .controller import ident
 from .models import DomainError, StrictModel
 from .store import encode
-from .v2_catalog import BANK_VERSION, CONTRACT_VERSION, eligible_revisions, get_manifest, get_revision
+from .v2_catalog import (BANK_VERSION, CONTRACT_VERSION, eligible_revisions, get_manifest,
+                         get_revision, practice_lineage_clear)
 from .v2_common import V2Error
 from .v2_timing import (COVERAGE, EPISODE_KEYS, SNAPSHOT_KEYS, is_rc2,
                         related_help, require_rc2, timing_at)
@@ -21,6 +22,7 @@ PINNED_ACTIONS = (*CLOSE_ACTIONS, "assign_immediate", "new_session")
 
 class StartPilot(StrictModel):
     sequence_id: str = Field(min_length=1, max_length=120)
+    request_id: str | None = Field(default=None, min_length=8, max_length=80, pattern=r"^[A-Za-z0-9_-]+$")
 
 
 class FlowCommand(StrictModel):
@@ -77,6 +79,10 @@ def fields(source, names):
 
 def _tasks(state):
     return (state.get("archive") or []) + ([state["active"]] if state.get("active") else [])
+
+
+def _identity_known(task):
+    return all(isinstance(task.get(k), str) and task[k].strip() for k in ("item_id", "novelty_group_id"))
 
 
 def _load(db, session_id):
@@ -208,10 +214,14 @@ class FlowService:
             manifest = get_manifest(db, state["sequence_id"], state["sequence_revision_id"])
         except DomainError as exc:
             raise V2Error("sequence_unavailable", exc.message, exc.status) from None
-        seen = {t.get("novelty_group_id") for s in _states(db) for t in _tasks(s)}
-        if None in seen:
-            raise V2Error("unknown_exposure_history", "Historical assignments are missing novelty information.")
-        candidates = eligible_revisions(db, manifest, slot, seen)
+        seen_items, seen_groups = set(), set()
+        for record in _states(db):
+            for task in _tasks(record):
+                if not _identity_known(task):
+                    raise V2Error("unknown_exposure_history", "Historical assignments are missing identity information.")
+                seen_items.add(task["item_id"])
+                seen_groups.add(task["novelty_group_id"])
+        candidates = eligible_revisions(db, manifest, slot, seen_groups, seen_item_ids=seen_items)
         if not candidates:
             if slot in ("initial", "supplemental"):
                 raise V2Error("no_eligible_practice", "No new approved practice is available. You can pause here.")
@@ -227,9 +237,19 @@ class FlowService:
             "attempts": [], "help_events": [],
         }
 
-    def start(self, sequence_id):
+    def start(self, sequence_id, *, request_id=None):
         with self.store.connect() as db:
             db.execute("BEGIN IMMEDIATE")
+            # A lost start response leaves the browser without a session ID.
+            # Replay before checking the catalog or consuming any fresh exposure.
+            if request_id is not None:
+                fingerprint = self.store.fingerprint({"protocol_version": 2, "sequence_id": sequence_id})
+                prior = db.execute("SELECT fingerprint,result FROM pilot_starts WHERE request_id=?",
+                                   (request_id,)).fetchone()
+                if prior:
+                    if prior["fingerprint"] != fingerprint:
+                        raise V2Error("idempotency_conflict", "This start request belongs to another sequence.")
+                    return json.loads(prior["result"])
             try:
                 manifest = get_manifest(db, sequence_id)
             except DomainError as exc:
@@ -247,7 +267,11 @@ class FlowService:
             self._assign(db, state, "initial", now)
             db.execute("INSERT INTO sessions VALUES(?,?,?)", (state["id"], 0, encode(state)))
             _event(db, state, "start", fields(state["active"], "task_id revision_id content_hash"), now)
-            return self.public(db, state)
+            result = self.public(db, state)
+            if request_id is not None:
+                db.execute("INSERT INTO pilot_starts(request_id,fingerprint,session_id,result) VALUES(?,?,?,?)",
+                           (request_id, fingerprint, state["id"], encode(result)))
+            return result
 
     def _help(self, db, state, command, now):
         task = next((t for t in _tasks(state) if t["task_id"] == command.task_id
@@ -257,6 +281,8 @@ class FlowService:
         revision = get_revision(db, task["revision_id"])
         if revision["approval_state"] != "approved":
             raise V2Error("revision_withdrawn", "New help is unavailable for this revision.")
+        if revision["intended_use"] == "practice" and not practice_lineage_clear(db, task["revision_id"]):
+            raise V2Error("content_unavailable", "This exercise cannot provide new help.")
         private = revision["private_content"]
         if command.action == "hint":
             index = sum(event["kind"] == "hint" for event in task["help_events"])
@@ -277,12 +303,6 @@ class FlowService:
         if action in ("hint", "solution"):
             self._help(db, state, command, now)
             return
-        if action == "new_session":
-            previous = state["study_session_id"]
-            state["study_session_id"] = ident()
-            _event(db, state, "study_session_started",
-                   {"previous_study_session_id": previous, "request_id": command.request_id}, now)
-            return
         timing = timing_at(state, now)
         if action == "assign_delayed":
             if timing["window"] == "missing_anchor":
@@ -296,6 +316,12 @@ class FlowService:
         if pending and not (action == "close_episode" and stage == "immediate"
                             and command.immediate_outcome == "incomplete"):
             raise V2Error("review_in_progress", "Your answer is saved. Wait for the pending review.")
+        if action == "new_session":
+            previous = state["study_session_id"]
+            state["study_session_id"] = ident()
+            _event(db, state, "study_session_started",
+                   {"previous_study_session_id": previous, "request_id": command.request_id}, now)
+            return
         if action == "extra_practice" and stage == "initial" and _initial_finished(db, state):
             self._assign(db, state, "supplemental", now)
         elif action in ("close_initial", "close_initial_phase") and stage == "initial" and _initial_finished(db, state):
@@ -352,11 +378,21 @@ class FlowService:
         same, related = [], []
         skill_ids = set(task["related_skill_ids"])
         related_tasks = set()
+        # Records created by older selectors may already contain a repeat.
+        # Recheck before grading without changing the original assignment.
+        repeated = bool(task["attempts"])
+        known = all(task.get(k) == revision[k] for k in ("item_id", "novelty_group_id"))
         for record in _states(db):
             coverage_start = min(coverage_start, record.get("created_at") or coverage_start)
             for previous in _tasks(record):
-                if previous.get("task_id") == task["task_id"]:
+                if record["id"] == state["id"] and previous.get("task_id") == task["task_id"]:
                     continue
+                if not _identity_known(previous):
+                    known = False
+                if (previous.get("item_id") == revision["item_id"]
+                        or previous.get("novelty_group_id") == revision["novelty_group_id"]
+                        or previous.get("revision_id") == revision["revision_id"]):
+                    repeated = True
                 if (record.get("related_skill_map_revision") != state["related_skill_map_revision"]
                         or not previous.get("task_id") or not previous.get("related_skill_ids")):
                     coverage = "unknown"
@@ -379,7 +415,7 @@ class FlowService:
                 related.append(event)
 
         submitted = datetime.fromisoformat(now_iso)
-        if (submitted < datetime.fromisoformat(task["assigned_at"])
+        if (not known or submitted < datetime.fromisoformat(task["assigned_at"])
                 or any(datetime.fromisoformat(e["at"]) > submitted for e in same + related)):
             # Preserve the original receipt and observed releases without certifying the interval.
             coverage = "unknown"
@@ -388,14 +424,13 @@ class FlowService:
         method = _flag([absent, _annotate(revision["private_content"]["method_prescribed"])] +
                        [e.get("method_cued", "unknown") for e in same])
         answer = _flag([absent] + [e.get("substantive_answer_exposed", "unknown") for e in same])
-        first = not task["attempts"]
         intervening = interval["related_assistance"] == "yes"
         reasons = []
         if revision["approval_state"] != "approved":
             reasons.append("invalidated_item")
         if same or intervening or method == "yes" or answer == "yes":
             reasons.append("assisted")
-        if not first:
+        if repeated:
             reasons.append("repeated")
         if "unknown" in (method, answer, absent):
             reasons.append("unknown_history")
@@ -411,14 +446,14 @@ class FlowService:
                 retention = "intervening_assistance"
             elif interval["related_assistance"] == "unknown":
                 retention = "unknown_history"
-            else:
+            elif not repeated:
                 retention = "scheduled_delayed_attempt"
             if retention in ("out_of_window", "unknown_history") and retention not in reasons:
                 reasons.append(retention)
         return {**timing, **interval, "submitted_at": now_iso,
                 "help_event_ids": sorted(e["event_id"] for e in same + related), "method_cued": method,
                 "substantive_answer_exposed": answer, "same_task_help": "yes" if same else absent,
-                "first_novel_attempt": "yes" if first else "no",
+                "first_novel_attempt": "no" if repeated else ("yes" if known else "unknown"),
                 "prior_attempt_feedback": "yes" if any(e["kind"] == "feedback" for e in same) else absent,
                 "history_coverage": coverage, "coverage_started_at": coverage_start,
                 "external_help_report": "unknown", "annotation_revision": revision["rubric_revision"],
@@ -494,7 +529,7 @@ class FlowService:
                       delayed_eligible=stage == "episode_closed" and not pending and timing["window"] == "in_window")
         result["timing"] = timing
         result["allowed_immediate_outcomes"] = _outcomes(state, pending)
-        actions = ["new_session"]
+        actions = [] if pending else ["new_session"]
         if state["active"] and not result["active"]["measurement_exclusions"]:
             actions.extend(["hint", "solution"])
         if not pending:

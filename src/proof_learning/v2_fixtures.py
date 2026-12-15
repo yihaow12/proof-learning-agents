@@ -1,7 +1,9 @@
 """Explicitly synthetic content and review decisions for isolated integration runs."""
 
 import hashlib
+import logging
 
+from .models import DomainError
 from .v2_catalog import (FIXTURE_REVIEWER, LEGACY_BANK_VERSION, RELEASE_POLICY, RUBRIC_REVISION,
                          SEQUENCES, SKILL_MAP_REVISION, create_revision, get_revision, install_catalog,
                          private_packet, record_first_solution, release_fixture_manifest, transition,
@@ -92,7 +94,18 @@ def install_fixtures(store):
         db.execute("BEGIN IMMEDIATE")
         if db.execute("SELECT 1 FROM sequence_revisions LIMIT 1").fetchone():
             for group in SEQUENCES:
-                upgrade_fixture_manifest(db, group)
+                # Quarantine a broken history in place. Reopening must never repair
+                # it by guessing a parent or fall back to an older release.
+                db.execute("SAVEPOINT upgrade_family")
+                try:
+                    upgrade_fixture_manifest(db, group)
+                except DomainError as error:
+                    db.execute("ROLLBACK TO upgrade_family")
+                    logging.getLogger(__name__).warning(
+                        "Cannot upgrade synthetic sequence %s. History preserved for inspection. %s",
+                        group, error.message)
+                finally:
+                    db.execute("RELEASE upgrade_family")
             return
         if db.execute("SELECT 1 FROM item_revisions LIMIT 1").fetchone():
             raise ValueError("Install these fixtures in an empty pilot bank.")

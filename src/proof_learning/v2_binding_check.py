@@ -15,6 +15,9 @@ the reviewed decision and conditions. See the synthetic test for the format.
 
 The checker verifies recorded findings and bytes. Mathematical suitability,
 the truth of declared ancestry and actual learner exposure need separate review.
+Only the project fixture and legacy sources linked to reviewed identities are
+supported. The current register has no per-revision authoring-run attestations.
+AI and other unsupported sources stay blocked for independent provenance review.
 """
 
 import argparse
@@ -23,6 +26,8 @@ import hashlib
 import json
 from pathlib import Path
 import re
+
+from .v2_protection import contains_protected_text, protected_literals
 
 
 SIGNOFF = "PLA-04_r2_Formal_Signoff.json"
@@ -35,6 +40,7 @@ SLOTS = {"initial_practice_revision": ("practice", "initial"),
          "reserved_delayed_revision": ("reserved_delayed", None)}
 DECISION_FIELDS = ("revision_id", "intended_use", "practice_role", "rubric_revision",
                    "review_binding_sha256", "decision", "method_choice")
+ORIGIN_KINDS = {"project_authored", "adapted", "external_source", "ai_draft", "legacy_unknown"}
 
 
 class Blocked(Exception):
@@ -157,6 +163,28 @@ def check_evidence(directory, digest):
     return review
 
 
+def check_origin(origin, decision, review):
+    """Use reviewed identities and explicit source locators, never arbitrary text."""
+    kind = origin["kind"]
+    require(kind in ORIGIN_KINDS, "invalid_origin")
+    # A candidate's own run ID or hashes cannot corroborate the input, output,
+    # template or permitted sources. This register pins no such run per revision.
+    require(kind != "ai_draft", "unverified_authoring_run")
+    require(kind == "project_authored" and origin["evidence_kind"] == "synthetic",
+            "unsupported_provenance")
+    require(set(origin) == {"kind", "source", "parent_revision_ids", "practice_role", "evidence_kind"}
+            and isinstance(origin["parent_revision_ids"], list)
+            and nonempty(origin["source"]), "restriction")
+    if decision["legacy_item_id"] is None:
+        # The rc2 synthetic fixture still uses the original source bank locator.
+        require(review["reviewer"] == "Window 04 synthetic double"
+                and origin["source"] == "preflight-fixtures-0.1", "unverified_source")
+    else:
+        baseline = review.get("baseline", "")
+        require(re.fullmatch("[0-9a-f]{40}", baseline)
+                and origin["source"] == f"curriculum.py@{baseline[:7]}", "unverified_source")
+
+
 def check_bundle(record, decision, review, family, content_hash):
     require(set(record) == {"bundle", "reserved_lineage", "approval"}, "item_fields")
     item = record["bundle"]
@@ -205,17 +233,14 @@ def check_bundle(record, decision, review, family, content_hash):
                     and nonempty(h["text"]) and type(h["method_cue"]) is bool
                     and type(h["substantive_answer"]) is bool for h in hints)
             and hints[1]["method_cue"] and hints[2]["substantive_answer"], "exposure_annotations")
-    require(record["reserved_lineage"] is (decision["intended_use"] != "practice")
-            and set(origin) == {"kind", "source", "parent_revision_ids", "practice_role", "evidence_kind"}
-            and nonempty(origin["kind"]) and nonempty(origin["evidence_kind"])
-            and isinstance(origin["parent_revision_ids"], list)
-            and nonempty(origin["source"]), "restriction")
+    require(record["reserved_lineage"] is (decision["intended_use"] != "practice"), "restriction")
+    check_origin(origin, decision, review)
     return item
 
 
 def strings(value):
     if isinstance(value, str):
-        yield " ".join(value.split())
+        yield value
     elif isinstance(value, (list, dict)):
         for child in value.values() if isinstance(value, dict) else value:
             yield from strings(child)
@@ -239,11 +264,15 @@ def check_isolation(items, metadata):
         require(all(other["novelty_group_id"] != item["novelty_group_id"]
                     and other["item_id"] != item["item_id"]
                     for key, other in items.items() if key != rid), "reserved_alias")
-        # Catch literal copies with whitespace changes. Humans must assess
-        # equivalence and novelty for paraphrases and cosmetic variations.
-        prompt = " ".join(item["public_content"]["prompt"].split())
-        outside = [metadata, *(other for key, other in items.items() if key != rid)]
-        require(not any(prompt in text for text in strings(outside)), "reserved_text")
+        private = item["private_content"]
+        protected = protected_literals(item["public_content"], private, include_alternatives=False)
+        others = [other for key, other in items.items() if key != rid]
+        require(not contains_protected_text(strings([metadata, *others]), protected), "reserved_text")
+        # Alternative-proof guidance can share boilerplate in private keys.
+        # It still cannot appear in another exercise's rendered material.
+        rendered = [[other["public_content"], other["private_content"]["hints"],
+                     other["private_content"]["reference_proof"]] for other in others]
+        require(not contains_protected_text(strings(rendered), private["alternatives"]), "reserved_text")
 
 
 def check_manifest(candidate, review):

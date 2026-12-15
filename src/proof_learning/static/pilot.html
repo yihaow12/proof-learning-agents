@@ -22,8 +22,9 @@
         <label for="sequence">New sequence</label>
         <div class="controls">
           <select id="sequence"></select>
-          <button id="start" class="secondary">Start sequence</button>
+          <button id="start" class="secondary" aria-describedby="start-note">Start sequence</button>
         </div>
+        <p id="start-note" hidden>Recover the interrupted start with the same request. This will open the saved record if it already exists.</p>
       </form>
       <div id="records" hidden>
         <label for="record">Saved records</label>

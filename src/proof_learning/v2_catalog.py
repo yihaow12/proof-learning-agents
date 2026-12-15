@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from .models import DomainError
 from .store import Store, encode
+from .v2_protection import contains_protected_text, protected_literals
 
 
 SLOT_USES = {"initial": ("practice", "initial"), "supplemental": ("practice", "supplemental"),
@@ -64,8 +65,53 @@ def restricted_group(db, novelty_group):
                       (novelty_group,)).fetchone() is not None
 
 
-def practice_lineage_clear(db, revision_id):
+def _protected_text(db, *, exclude=None):
+    """Keep reserved data inside the trusted catalog, including other families and older pins."""
+    for row in db.execute("""SELECT item_id, novelty_group_id, public_json, private_json
+                             FROM item_revisions WHERE reserved_lineage=1"""):
+        if exclude and (row["item_id"] == exclude["item_id"]
+                        or row["novelty_group_id"] == exclude["novelty_group_id"]):
+            continue
+        public, private = json.loads(row["public_json"]), json.loads(row["private_json"])
+        # Pre-upgrade drafts may lack some fields. Still protect every available
+        # literal, without making a different family's valid pins unreadable.
+        yield from protected_literals(public, private)
+
+
+def _complete_display(public, private):
+    hints = private.get("hints")
+    alternatives = private.get("alternatives", [])
+    return (set(public) == {"title", "prompt", "conventions", "source"}
+            and all(map(_text, public.values())) and _text(private.get("reference_proof"))
+            and isinstance(hints, list) and len(hints) == 3
+            and all(isinstance(h, dict) and _text(h.get("text")) for h in hints)
+            and isinstance(alternatives, list) and all(map(_text, alternatives)))
+
+
+def _synthetic_source(origin):
+    parents = origin.get("parent_revision_ids")
+    # Fixture roots and the local template are the only supported synthetic sources.
+    # A derived exercise may instead cite the checked parent records directly.
+    return (origin.get("kind") == "project_authored" and origin.get("evidence_kind") == "synthetic"
+            and isinstance(parents, list) and all(map(_text, parents))
+            and (origin.get("source") in (LEGACY_BANK_VERSION, BANK_VERSION)
+                 or ("source" not in origin and bool(parents))))
+
+
+def _display_clear(public, private, protected):
+    if not _complete_display(public, private):
+        return False
+    rendered = [*public.values(), private["reference_proof"], *(h["text"] for h in private["hints"])]
+    # Rubric criteria go to the proof grader even though they are hidden from learners.
+    for criterion in private["rubric"]["criteria"]:
+        rendered.extend([criterion["criterion_id"], criterion["description"]])
+    return not contains_protected_text(rendered, protected)
+
+
+def practice_lineage_clear(db, revision_id, *, protected=None):
     """Check later restrictions on every known ancestor, alias and novelty group."""
+    if protected is None:
+        protected = tuple(_protected_text(db))
     pending = [revision_id]
     seen = set()
     while pending:
@@ -73,14 +119,18 @@ def practice_lineage_clear(db, revision_id):
         if rid in seen:
             continue
         seen.add(rid)
-        row = db.execute("""SELECT origin_json FROM item_revisions r WHERE revision_id=?
+        row = db.execute("""SELECT origin_json,public_json,private_json FROM item_revisions r WHERE revision_id=?
                             AND r.intended_use='practice' AND NOT EXISTS (
                               SELECT 1 FROM item_revisions s WHERE s.reserved_lineage=1
                               AND (s.item_id=r.item_id OR s.novelty_group_id=r.novelty_group_id))""",
                          (rid,)).fetchone()
         if not row:
             return False
-        pending.extend(json.loads(row["origin_json"]).get("parent_revision_ids", []))
+        origin = json.loads(row["origin_json"])
+        if not _synthetic_source(origin) or not _display_clear(
+                json.loads(row["public_json"]), json.loads(row["private_json"]), protected):
+            return False
+        pending.extend(origin["parent_revision_ids"])
     return True
 
 
@@ -98,6 +148,8 @@ def create_revision(db, *, revision_id, item_id, revision_no, family_id, novelty
             raise DomainError("Practice cannot inherit a restricted item or novelty group.", 409)
     if set(public_content) != {"title", "prompt", "conventions", "source"}:
         raise DomainError("Incomplete public display snapshot.")
+    if intended_use != "practice" and not _complete_display(public_content, private_content):
+        raise DomainError("Incomplete reserved exercise.", 409)
     origin = {**origin, "practice_role": practice_role}
     fields = dict(revision_id=revision_id, item_id=item_id, revision_no=revision_no,
                   family_id=family_id, novelty_group_id=novelty_group_id,
@@ -226,27 +278,54 @@ def _validate_header(manifest, policy):
         raise DomainError("Every slot requires a distinct revision and an exact content hash.", 409)
 
 
-def read_manifest(db, sequence_id, sequence_revision_id=None):
-    """Inspect a released row, including legacy history, without authorizing assignment."""
-    row = db.execute("""SELECT * FROM sequence_revisions WHERE sequence_id=?
-                        AND state='released' AND (? IS NULL OR sequence_revision_id=?)
-                        ORDER BY revision_no DESC LIMIT 1""",
-                     (sequence_id, sequence_revision_id, sequence_revision_id)).fetchone()
-    if row is None:
-        raise DomainError("No released sequence is available.", 409)
+def _check_successor(manifest, previous):
+    """A parent may be implicit, but a declared parent must be the immediate predecessor."""
+    if (manifest["revision_no"] != (previous["revision_no"] + 1 if previous else 1)
+            or ("supersedes" in manifest and
+                (not previous or manifest["supersedes"] != previous["sequence_revision_id"]))
+            or (previous and previous["bank_version"] == BANK_VERSION
+                and manifest["bank_version"] == LEGACY_BANK_VERSION)):
+        raise DomainError("Sequence revision conflict.", 409)
+
+
+def _stored_manifest(row):
     try:
         manifest = json.loads(row["manifest_json"])
-    except ValueError:
+        if (not isinstance(manifest, dict) or row["content_hash"] != Store.fingerprint(manifest)
+                or any(row[k] != manifest.get(k) for k in ("sequence_id", "sequence_revision_id", "revision_no"))):
+            raise DomainError("Stored sequence identity or hash mismatch.", 409)
+    except (ValueError, TypeError, RecursionError):
         raise DomainError("Invalid stored sequence.", 409) from None
-    if (not isinstance(manifest, dict) or row["content_hash"] != Store.fingerprint(manifest)
-            or any(row[k] != manifest.get(k) for k in ("sequence_id", "sequence_revision_id", "revision_no"))):
-        raise DomainError("Stored sequence identity or hash mismatch.", 409)
+    policy = LEGACY_POLICY if manifest.get("bank_version") == LEGACY_BANK_VERSION else RELEASE_POLICY
+    _validate_header(manifest, policy)
     return manifest
+
+
+def read_manifest(db, sequence_id, sequence_revision_id=None):
+    """Check the complete prefix through the requested pin, or the latest row for new work."""
+    previous = None
+    selected = None
+    rows = db.execute("SELECT * FROM sequence_revisions WHERE sequence_id=? ORDER BY revision_no",
+                      (sequence_id,))
+    for row in rows:
+        manifest = _stored_manifest(row)
+        _check_successor(manifest, previous)
+        if row["state"] == "draft":
+            raise DomainError("Unreleased sequence revision in release history.", 409)
+        previous = manifest
+        if sequence_revision_id is None or sequence_revision_id == row["sequence_revision_id"]:
+            selected = manifest if row["state"] == "released" else None
+            if sequence_revision_id is not None:
+                break
+    if selected is None:
+        raise DomainError("No released sequence is available.", 409)
+    return selected
 
 
 def get_manifest(db, sequence_id, sequence_revision_id=None):
     manifest = read_manifest(db, sequence_id, sequence_revision_id)
-    _validate_header(manifest, RELEASE_POLICY)
+    if manifest["bank_version"] != BANK_VERSION:
+        raise DomainError("Historical sequences are read-only.", 409)
     return manifest
 
 
@@ -281,12 +360,13 @@ def _check_pin(db, manifest, slot, revision_id, *, publishing):
     expected = SLOT_USES[slot]
     immutable = {k: revision[k] for k in IMMUTABLE_FIELDS}
     if (revision["family_id"] != manifest["family_id"]
-            or revision["origin"].get("evidence_kind") != "synthetic"
+            or not _synthetic_source(revision["origin"])
             or revision["rubric_revision"] != manifest["rubric_revision"]
             or revision["content_hash"] != manifest["revision_hashes"][revision_id]
             or revision["content_hash"] != Store.fingerprint(immutable)
             or (revision["intended_use"], revision["practice_role"]) != expected
             or revision["reserved_lineage"] != int(expected[0] != "practice")
+            or not _text(revision["item_id"])
             or not _text(revision["novelty_group_id"])
             or not has_approval_decision(db, revision)
             or (publishing and revision["approval_state"] != "approved")):
@@ -297,16 +377,23 @@ def _check_pin(db, manifest, slot, revision_id, *, publishing):
 def _validated_slots(db, manifest, *, publishing):
     """Check all pins. A later withdrawal excludes only its own slot from an existing release."""
     slots = {slot: [] for slot in SLOT_USES}
-    used = set()
+    used_items, used_groups = set(), set()
+    protected = tuple(_protected_text(db))
     for slot in SLOT_USES:
         ids = manifest[slot] if slot == "supplemental" else [manifest[slot]]
         for revision_id in ids:
             revision = _check_pin(db, manifest, slot, revision_id, publishing=publishing)
-            group = revision["novelty_group_id"]
-            if slot in {"immediate", "delayed"} and group in used:
-                raise DomainError("Assessment novelty conflicts with an earlier slot.", 409)
-            used.add(group)
-            if revision["intended_use"] == "practice" and not practice_lineage_clear(db, revision_id):
+            item, group = revision["item_id"], revision["novelty_group_id"]
+            if item in used_items or (slot in {"immediate", "delayed"} and group in used_groups):
+                raise DomainError("Item identity or assessment novelty conflicts with an earlier slot.", 409)
+            used_items.add(item)
+            used_groups.add(group)
+            if slot in {"immediate", "delayed"} and not _display_clear(
+                    revision["public_content"], revision["private_content"],
+                    _protected_text(db, exclude=revision)):
+                raise DomainError("Assessment contains restricted material from another task.", 409)
+            if revision["intended_use"] == "practice" and not practice_lineage_clear(
+                    db, revision_id, protected=protected):
                 if publishing:
                     raise DomainError("Practice cannot inherit restricted sources.", 409)
                 continue
@@ -315,7 +402,7 @@ def _validated_slots(db, manifest, *, publishing):
     return slots
 
 
-def eligible_revisions(db, manifest, slot, seen_novelty_groups):
+def eligible_revisions(db, manifest, slot, seen_novelty_groups, *, seen_item_ids=frozenset()):
     """Re-read the exact released row and recheck approval under the assignment lock."""
     try:
         current = get_manifest(db, manifest["sequence_id"], manifest["sequence_revision_id"])
@@ -324,7 +411,8 @@ def eligible_revisions(db, manifest, slot, seen_novelty_groups):
         revisions = _validated_slots(db, current, publishing=False)[slot]
     except (DomainError, KeyError, TypeError, ValueError, AttributeError):
         return []
-    return [r for r in revisions if r["novelty_group_id"] not in seen_novelty_groups]
+    return [r for r in revisions if r["item_id"] not in seen_item_ids
+            and r["novelty_group_id"] not in seen_novelty_groups]
 
 
 def release_fixture_manifest(db, manifest):
@@ -332,12 +420,11 @@ def release_fixture_manifest(db, manifest):
     if not db.in_transaction:
         db.execute("BEGIN IMMEDIATE")
     _validate_header(manifest, RELEASE_POLICY)
-    previous = db.execute("""SELECT * FROM sequence_revisions WHERE sequence_id=?
-                             ORDER BY revision_no DESC LIMIT 1""", (manifest["sequence_id"],)).fetchone()
-    if (manifest["revision_no"] != (previous["revision_no"] + 1 if previous else 1)
-            or ("supersedes" in manifest and (not previous or manifest["supersedes"] != previous["sequence_revision_id"]))
-            or db.execute("SELECT 1 FROM sequence_revisions WHERE sequence_revision_id=?",
-                          (manifest["sequence_revision_id"],)).fetchone()):
+    sequence_id = manifest["sequence_id"]
+    exists = db.execute("SELECT 1 FROM sequence_revisions WHERE sequence_id=? LIMIT 1", (sequence_id,)).fetchone()
+    _check_successor(manifest, read_manifest(db, sequence_id) if exists else None)
+    if db.execute("SELECT 1 FROM sequence_revisions WHERE sequence_revision_id=?",
+                  (manifest["sequence_revision_id"],)).fetchone():
         raise DomainError("Sequence revision conflict.", 409)
     try:
         _validated_slots(db, manifest, publishing=True)
@@ -352,12 +439,13 @@ def upgrade_fixture_manifest(db, group):
     """Append an rc2 successor only to a valid preflight release. Never rewrite old pins."""
     previous = read_manifest(db, SEQUENCES[group])
     if previous.get("bank_version") != LEGACY_BANK_VERSION:
-        _validate_header(previous, RELEASE_POLICY)
         return
-    _validate_header(previous, LEGACY_POLICY)
     # A withdrawn or newly restricted pin cannot be copied into a new release.
     # Leave this historical binding read-only without blocking the other family.
-    active = _validated_slots(db, previous, publishing=False)
+    try:
+        active = _validated_slots(db, previous, publishing=False)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise DomainError("Invalid historical sequence content or approval.", 409) from None
     if sum(map(len, active.values())) != len(previous["revision_hashes"]):
         return
     number = previous["revision_no"] + 1

@@ -81,14 +81,14 @@ class SyntheticPilot:
                 "bank_version": BANK_VERSION,
                 "evidence_kind": "synthetic",
                 "sequences": [
-                    {"id": SEQUENCES["LC"], "label": "Common divisors and integer linear combinations"},
+                    {"id": SEQUENCES["LC"], "label": "Divisors and linear combinations"},
                     {"id": SEQUENCES["CD"], "label": "Coprimality and divisibility"},
                 ],
             }
 
         @app.post("/api/v2/sessions", status_code=201)
         def start(payload: StartPilot):
-            return self.flow.start(payload.sequence_id)
+            return self.flow.start(payload.sequence_id, request_id=payload.request_id)
 
         @app.get("/api/v2/sessions/{session_id}")
         def get(session_id: str):

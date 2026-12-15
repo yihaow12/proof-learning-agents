@@ -8,7 +8,7 @@ from uuid import uuid4
 from .models import DomainError
 from .store import Store, encode
 from .v2_catalog import (BANK_VERSION, FIXTURE_REVIEWER, RUBRIC_REVISION, blind_packet, create_revision,
-                         get_manifest, has_approval_decision, install_catalog, private_packet,
+                         get_manifest, has_approval_decision, install_catalog, practice_lineage_clear, private_packet,
                          record_first_solution, release_fixture_manifest, transition)
 from .v2_common import open_pilot_store
 from .v2_fixtures import install_fixtures
@@ -27,7 +27,7 @@ def authoring_input(db, sequence_id, revision_id, difficulty):
     if difficulty != DIFFICULTIES.get(sequence_id):
         raise DomainError("Unknown difficulty for this sequence.")
     pinned = {manifest["initial"], *manifest["supplemental"]}
-    if revision_id not in pinned:
+    if revision_id not in pinned or not practice_lineage_clear(db, revision_id):
         raise DomainError("This source is ineligible for practice authoring.", 409)
     pending = [revision_id]
     checked = set()

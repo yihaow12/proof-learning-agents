@@ -63,12 +63,35 @@ def exercise(send):
         assert evaluate(f"innerWidth === {width} && document.documentElement.scrollWidth <= innerWidth")
 
     wait('document.querySelector("#sequence")?.options.length === 2')
-    viewport(1200)
+    viewport(390)
+    assert evaluate('byId("start").textContent === "Start sequence"')
+    # Drop the committed 201. Only the test keeps the identifiers from the lost reply.
+    evaluate("""
+      const startFetch = window.fetch;
+      window.fetch = async (...args) => {
+        const response = await startFetch(...args);
+        if (args[0] === "/api/v2/sessions" && response.status === 201) {
+          const created = await response.json();
+          window.lostStart = [created.id, created.active.task_id];
+          throw new Error("Lost creation response");
+        }
+        return response;
+      };
+    """)
+    click("#start")
+    wait('!byId("start-note").hidden && !state')
+    created = evaluate("window.lostStart")
+    assert created and not evaluate('read("current", null)')
+    evaluate("location.reload()")
+    wait('!window.lostStart && !busy && !byId("start-note").hidden')
+    assert evaluate('byId("start").textContent === "Recover sequence"')
     click("#start")
     wait('state?.stage === "initial" && !byId("question").hidden')
+    assert evaluate("[state.id, state.active.task_id]") == created
+    assert evaluate('byId("start-note").hidden && !byId("records").hidden')
+    assert evaluate('byId("start").textContent === "Start sequence"')
     assert evaluate('state.timing.window === "missing_anchor" && state.study_session_id !== state.id')
     session = evaluate("state.study_session_id")
-    viewport(390)
     answer = "  Synthetic attempt.\n  "
     evaluate(f'byId("answer").value = {json.dumps(answer)}; byId("answer").dispatchEvent(new Event("input"));')
     # The server commits the real HTTP request before this one response is discarded.
@@ -83,8 +106,11 @@ def exercise(send):
         return response;
       };
     """)
+    evaluate('byId("submit").scrollIntoView({block: "center"})')
     click("#submit")
     wait('!byId("recovery").hidden')
+    assert evaluate('byId("session-controls").hidden')
+    assert evaluate('byId("confirm").getBoundingClientRect().top >= 0 && byId("confirm").getBoundingClientRect().bottom <= innerHeight')
     evaluate("location.reload()")
     wait('state?.active?.attempts.length === 1 && !byId("recovery").hidden')
     assert evaluate("state.study_session_id") == session
