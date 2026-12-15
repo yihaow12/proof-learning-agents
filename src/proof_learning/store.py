@@ -14,10 +14,22 @@ def encode(value) -> str:
 
 
 class Store:
-    def __init__(self, path: str):
+    # SQLite application ID for an isolated synthetic pilot database.
+    PILOT_APPLICATION_ID = 0x504C5332
+
+    def __init__(self, path: str, *, synthetic_pilot: bool = False):
         self.path = str(path)
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            marker = db.execute("PRAGMA application_id").fetchone()[0]
+            if synthetic_pilot and marker != self.PILOT_APPLICATION_ID:
+                if marker or db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
+                    raise ValueError("Choose an empty file or an existing synthetic pilot database.")
+                db.execute(f"PRAGMA application_id = {self.PILOT_APPLICATION_ID}")
+            elif not synthetic_pilot and marker == self.PILOT_APPLICATION_ID:
+                raise ValueError("The legacy workbench requires a separate database from the synthetic pilot.")
+            db.commit()
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS sessions (
@@ -39,6 +51,7 @@ class Store:
         db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
         try:
+            db.execute("PRAGMA foreign_keys=ON")
             with db:
                 yield db
         finally:

@@ -23,4 +23,4 @@ proof-learning = "proof_learning.__main__:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-proof_learning = ["static/*"]
+proof_learning = ["static/*", "v2_schema.sql"]

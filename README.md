@@ -6,6 +6,8 @@ The goal is to help learners reconstruct arguments independently. A correct firs
 
 **v0.1 is a local, single-user prototype with an English learning interface.** The default offline demo saves submitted proofs with a “Needs verification” result. Live proof review requires a configured OpenAI Responses API model. Live reviewer accuracy and learning outcomes have yet to be measured.
 
+An opt-in v0.2 integration pilot adds durable submission receipts, reviewed practice revisions and two synthetic learning sequences. Use a dedicated pilot database and sample answers. [Run the synthetic pilot](docs/V02_PILOT.md).
+
 ## Run locally
 
 Requires Python 3.11 or newer. Open the directory containing `pyproject.toml`.
@@ -30,7 +32,7 @@ Open **http://127.0.0.1:8000**. Select the topics you report having studied, the
 
 Demo mode supports the workflow: write an answer, submit it for a needs-verification record, request hints or a solution, start another study session, attempt an unseen review, and export the record. It does not grade proofs as correct or create model-pass evidence.
 
-Committed learning records are stored in `data/learning.db` under the working directory and survive refreshes and restarts. The browser retains the current record reference and unsubmitted drafts; drafts are not server evidence. Submission is currently committed **after** review returns, so a process exit during review can lose an uncommitted answer. Export saves JSON. If browser storage is cleared, the exported `record.id` can be used through the API to recover a record still present in the database. This version has no import feature.
+Committed learning records are stored in `data/learning.db` under the working directory and survive refreshes and restarts. The browser retains the current record reference and unsubmitted drafts; drafts are not server evidence. In the v0.1 workbench, submission is committed **after** review returns, so a process exit during review can lose an uncommitted answer. Export saves JSON. If browser storage is cleared, the exported `record.id` can be used through the API to recover a record still present in the database. This version has no import feature.
 
 ## Configure a live model
 
